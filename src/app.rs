@@ -109,7 +109,8 @@ impl App {
             tracing::warn!(mirror = m.id, "{name}: {why}");
         }
         if m.river_room.is_some() || m.river_invite.is_some() {
-            if let Some(text) = river::message(&m.github_repo, &report.events) {
+            let kinds = river::Kinds { commits: m.river_commits, tags: m.river_tags };
+            if let Some(text) = river::message(&m.github_repo, &report.events, kinds) {
                 // riverctl's futures aren't Send: run them on a blocking thread of their own
                 let (db, node, dir, mirror) = (self.db.clone(), self.cfg.node.clone(), self.cfg.state_dir(), m.clone());
                 let rt = tokio::runtime::Handle::current();

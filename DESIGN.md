@@ -43,12 +43,12 @@ One Rust binary: daemon, web UI and CLI. Rust because the neighbours (freenet-st
 3. **Status page:** one web container per instance, signed with the instance's key, holding the static `index.html` and a generated `data.json`. `data.json` lists the public, non-private mirrors with state, conflicts and last sync, plus the Hive key to add. The container is republished after syncs, at most once a minute.
    - **Why not a separate data contract:** reading a separate contract from the page needs a Freenet JS client in the browser. Hive's comes from freenet-zig, which isn't available here, and the official one needs bundling. A re-signed container of a few KB costs about as much, and the page stays plain HTML.
    - The contract wasm is committed (`contracts/`), because the page's key is a hash of it.
-4. **River announcer:** a mirror can hold a River invite code. On the first announcement, Bumblebee accepts it and stores the room key. Each sync run posts one message per mirror covering new commits (up to 5, then "and N more"), tags and deletions. riverctl's futures aren't `Send`, so it runs on a blocking thread.
+4. **River announcer:** a mirror can hold a River invite code, and chooses what to announce, each on its own and changeable any time: new commits (branches that moved or were deleted) and tags (made or deleted). On the first announcement, Bumblebee accepts it and stores the room key. Each sync run posts one message per mirror covering new commits (up to 5, then "and N more"), tags and deletions. riverctl's futures aren't `Send`, so it runs on a blocking thread.
 5. **NixOS module:** `services.bumblebee`, with a freeform `settings` TOML, `github` options for the App (secrets via `LoadCredential`) and `hiveHelper` (the installer). It runs as a static `bumblebee` user with `StateDirectory`, hardening, and a `bumblebee` CLI wrapper bound to the config. A VM test (`checks.<system>.vm`) runs the service against two local bare repos and watches it sync both ways.
 
 ## Data model
 
-Migrations: `0001_init` (`users`, `mirrors`, `refs_state`, `status_page`), `0002_branch_selection` (`mirrors.branches`, `mirrors.branch_list`) and `0003_sessions` (`tower_sessions`).
+Migrations: `0001_init` (`users`, `mirrors`, `refs_state`, `status_page`), `0002_branch_selection` (`mirrors.branches`, `mirrors.branch_list`) and `0003_sessions` (`tower_sessions`) and `0004_river_kinds` (`mirrors.river_commits`, `mirrors.river_tags`).
 
 ## Open items
 

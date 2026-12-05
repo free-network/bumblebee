@@ -78,7 +78,8 @@ bumblebee check                                   # config, database, tools, sta
 bumblebee mirror add owner/repo hive://<key>/<name> --installation <id> --direction both
 bumblebee mirror add owner/repo hive://<key>/<name> --github-url https://… --direction github_to_hive --force
 bumblebee mirror list
-bumblebee mirror river <id> <invite code>         # announce on River; no code: stop
+bumblebee mirror river <id> [<invite code>] [--commits true|false] [--tags true|false]
+bumblebee mirror river <id> --stop                # stop announcing
 bumblebee sync [<id>]                             # sync now
 ```
 

@@ -12,13 +12,24 @@ use crate::sync::{Change, Event};
 
 const NICKNAME: &str = "bumblebee";
 
-/// `[owner/repo] main +3 (github → hive)` lines, or None when nothing moved.
-pub fn message(repo: &str, events: &[Event]) -> Option<String> {
-    if events.is_empty() {
+/// What to announce: branch changes (new commits, deleted branches) and/or tags.
+#[derive(Debug, Clone, Copy)]
+pub struct Kinds {
+    pub commits: bool,
+    pub tags: bool,
+}
+
+/// `[owner/repo] main +3 (github → hive)` lines, or None when nothing worth announcing moved.
+pub fn message(repo: &str, events: &[Event], kinds: Kinds) -> Option<String> {
+    let wanted: Vec<&Event> = events
+        .iter()
+        .filter(|e| if e.name.starts_with("refs/tags/") { kinds.tags } else { kinds.commits })
+        .collect();
+    if wanted.is_empty() {
         return None;
     }
     let mut out = format!("[{repo}]");
-    for e in events {
+    for e in wanted {
         let (from, to) = match e.to {
             Side::Hive => ("github", "hive"),
             Side::Github => ("hive", "github"),
@@ -77,7 +88,8 @@ mod tests {
 
     #[test]
     fn one_message_per_run() {
-        assert_eq!(message("o/r", &[]), None);
+        let all = Kinds { commits: true, tags: true };
+        assert_eq!(message("o/r", &[], all), None);
         let events = vec![
             Event {
                 name: "refs/heads/main".into(),
@@ -88,9 +100,16 @@ mod tests {
             Event { name: "refs/heads/old".into(), to: Side::Github, change: Change::Deleted },
         ];
         assert_eq!(
-            message("o/r", &events).unwrap(),
+            message("o/r", &events, all).unwrap(),
             "[o/r]\nmain +3 (github → hive)\n  abc1234 Fix x\n  … and 2 more\ntag v1.2 (github → hive)\nold deleted on github (gone from hive)"
         );
+        // each kind on its own
+        assert_eq!(message("o/r", &events, Kinds { commits: false, tags: true }).unwrap(), "[o/r]\ntag v1.2 (github → hive)");
+        assert_eq!(
+            message("o/r", &events, Kinds { commits: true, tags: false }).unwrap(),
+            "[o/r]\nmain +3 (github → hive)\n  abc1234 Fix x\n  … and 2 more\nold deleted on github (gone from hive)"
+        );
+        assert_eq!(message("o/r", &events, Kinds { commits: false, tags: false }), None);
     }
 
     #[test]

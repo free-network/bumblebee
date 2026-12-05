@@ -97,7 +97,16 @@ pub fn mirror_card(m: &Mirror, conflicts: &[String], when: String) -> Element {
                 {pill(m, conflicts.len())}
                 span { class: "chip", "{branches.describe()}" }
                 if m.force { span { class: "chip warn", "forced" } }
-                if m.river_room.is_some() || m.river_invite.is_some() { span { class: "chip", "River" } }
+                if m.river_room.is_some() || m.river_invite.is_some() {
+                    span { class: "chip",
+                        match (m.river_commits, m.river_tags) {
+                            (true, true) => "River: commits, tags",
+                            (true, false) => "River: commits",
+                            (false, true) => "River: tags",
+                            (false, false) => "River: nothing selected",
+                        }
+                    }
+                }
                 if !m.public || m.github_private { span { class: "chip", "not listed" } }
                 span { class: "muted small", "last sync {when}" }
             }
@@ -123,13 +132,22 @@ pub fn mirror_card(m: &Mirror, conflicts: &[String], when: String) -> Element {
                         hr {}
                         form { method: "post", action: "/mirrors/{m.id}/river",
                             if m.river_room.is_some() || m.river_invite.is_some() {
-                                p { class: "small", "New commits and tags are announced on River." }
-                                button { class: "btn", "Stop announcing" }
+                                p { class: "small",
+                                    if m.river_room.is_some() { "Announcing in a River room." } else { "Joins the River room with the next announcement." }
+                                }
                             } else {
-                                label { "Announce new commits and tags in a River room"
+                                label { "Announce in a River room"
                                     input { r#type: "text", name: "invite", placeholder: "River invite code", required: true }
                                 }
-                                button { class: "btn", "Announce on River" }
+                            }
+                            {river_kinds(m)}
+                            div { class: "actions",
+                                if m.river_room.is_some() || m.river_invite.is_some() {
+                                    button { class: "btn", name: "action", value: "save", "Save" }
+                                    button { class: "btn ghost", name: "action", value: "stop", formnovalidate: true, "Stop announcing" }
+                                } else {
+                                    button { class: "btn", name: "action", value: "save", "Announce on River" }
+                                }
                             }
                         }
                         hr {}
@@ -140,6 +158,19 @@ pub fn mirror_card(m: &Mirror, conflicts: &[String], when: String) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// What a mirror announces on River, each on its own.
+fn river_kinds(m: &Mirror) -> Element {
+    rsx! {
+        fieldset { class: "choices",
+            legend { "Announce" }
+            label { class: "choice", input { r#type: "checkbox", name: "commits", checked: m.river_commits }
+                b { "New commits" } span { class: "muted small", "branches that moved or were deleted" } }
+            label { class: "choice", input { r#type: "checkbox", name: "tags", checked: m.river_tags }
+                b { "Tags" } span { class: "muted small", "tags made or deleted" } }
         }
     }
 }

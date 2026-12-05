@@ -71,6 +71,8 @@ pub struct Mirror {
     pub last_error: Option<String>,
     pub branches: String,
     pub branch_list: Option<String>,
+    pub river_commits: bool,
+    pub river_tags: bool,
 }
 
 /// Which branches a mirror syncs. Tags always sync.
@@ -232,6 +234,17 @@ pub async fn set_river(db: &SqlitePool, id: i64, invite: Option<&str>, room: Opt
     Ok(())
 }
 
+/// Which changes the mirror announces on River.
+pub async fn set_river_kinds(db: &SqlitePool, id: i64, commits: bool, tags: bool) -> Result<()> {
+    sqlx::query("UPDATE mirrors SET river_commits = ?, river_tags = ? WHERE id = ?")
+        .bind(commits)
+        .bind(tags)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn finish_sync(db: &SqlitePool, id: i64, error: Option<&str>) -> Result<()> {
     sqlx::query("UPDATE mirrors SET last_sync_at = ?, last_error = ? WHERE id = ?")
         .bind(now())
@@ -336,6 +349,11 @@ mod tests {
         assert_eq!(m.branches(), Branches::List(vec!["main".into(), "release".into()]));
         set_branches(&db, id, &Branches::Primary).await.unwrap();
         assert_eq!(mirror(&db, id).await.unwrap().unwrap().branches(), Branches::Primary);
+        let m = mirror(&db, id).await.unwrap().unwrap();
+        assert!(m.river_commits && m.river_tags);
+        set_river_kinds(&db, id, false, true).await.unwrap();
+        let m = mirror(&db, id).await.unwrap().unwrap();
+        assert!(!m.river_commits && m.river_tags);
         assert!("a..b".parse::<Branches>().is_err());
         assert!(" , ".parse::<Branches>().is_err());
         assert_eq!(mirrors_for_repo(&db, "O/R").await.unwrap().len(), 1);

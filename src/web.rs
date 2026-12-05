@@ -482,6 +482,10 @@ async fn delete_mirror(State(app): State<Arc<App>>, session: Session, Path(id): 
 #[derive(Deserialize)]
 struct RiverForm {
     invite: Option<String>,
+    commits: Option<String>,
+    tags: Option<String>,
+    /// "save" or "stop"
+    action: Option<String>,
 }
 
 async fn river_mirror(
@@ -491,9 +495,15 @@ async fn river_mirror(
     Form(f): Form<RiverForm>,
 ) -> Res<Redirect> {
     let m = owned_mirror(&app, &session, id).await?;
-    let invite = f.invite.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    // joined on the next sync that has something to say
-    db::set_river(&app.db, m.id, invite, None).await?;
+    if f.action.as_deref() == Some("stop") {
+        db::set_river(&app.db, m.id, None, None).await?;
+        return Ok(Redirect::to("/"));
+    }
+    // a new invite replaces the room; joined on the next sync that has something to say
+    if let Some(invite) = f.invite.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        db::set_river(&app.db, m.id, Some(invite), None).await?;
+    }
+    db::set_river_kinds(&app.db, m.id, f.commits.is_some(), f.tags.is_some()).await?;
     Ok(Redirect::to("/"))
 }
 
@@ -538,6 +548,8 @@ mod tests {
             github_private: false,
             river_invite: None,
             river_room: None,
+            river_commits: true,
+            river_tags: false,
             paused: None,
             last_sync_at: None,
             last_error: Some("<script>x</script>".into()),
@@ -551,6 +563,9 @@ mod tests {
         assert!(html.contains("&#60;script&#62;"), "{html}");
         assert!(!html.contains("<script>x"));
         assert!(html.contains("main, dev"));
+        // River choices: each a checkbox of its own, reflecting the mirror (commits on, tags off)
+        assert!(html.contains(r#"name="commits" checked"#) || html.contains(r#"name="commits" checked="#), "{html}");
+        assert!(html.contains(r#"name="tags""#) && !html.contains(r#"name="tags" checked"#));
         assert!(branches_from("list", Some("a, b")).is_ok());
         assert!(branches_from("list", Some("")).is_err());
         assert_eq!(branches_from("primary", Some("ignored")).unwrap(), db::Branches::Primary);

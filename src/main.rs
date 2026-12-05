@@ -66,8 +66,21 @@ enum MirrorCmd {
     Remove { id: i64 },
     /// Which branches to sync: all, primary, or a comma-separated list.
     Branches { id: i64, branches: db::Branches },
-    /// Announce this mirror's changes in a River room. No invite: stop announcing.
-    River { id: i64, invite: Option<String> },
+    /// Announce this mirror's changes in a River room, and choose which.
+    River {
+        id: i64,
+        /// Join this room (replaces the current one).
+        invite: Option<String>,
+        /// Announce new commits (and deleted branches).
+        #[arg(long, action = clap::ArgAction::Set)]
+        commits: Option<bool>,
+        /// Announce tags made or deleted.
+        #[arg(long, action = clap::ArgAction::Set)]
+        tags: Option<bool>,
+        /// Stop announcing (leaves the room setting empty).
+        #[arg(long, conflicts_with_all = ["invite", "commits", "tags"])]
+        stop: bool,
+    },
 }
 
 #[tokio::main]
@@ -214,7 +227,17 @@ async fn mirror_cmd(db: &sqlx::SqlitePool, cmd: MirrorCmd) -> Result<()> {
         }
         MirrorCmd::Remove { id } => db::delete_mirror(db, id).await?,
         MirrorCmd::Branches { id, branches } => db::set_branches(db, id, &branches).await?,
-        MirrorCmd::River { id, invite } => db::set_river(db, id, invite.as_deref(), None).await?,
+        MirrorCmd::River { id, invite, commits, tags, stop } => {
+            let m = db::mirror(db, id).await?.with_context(|| format!("no mirror {id}"))?;
+            if stop {
+                db::set_river(db, id, None, None).await?;
+            } else {
+                if let Some(invite) = invite.as_deref() {
+                    db::set_river(db, id, Some(invite), None).await?;
+                }
+                db::set_river_kinds(db, id, commits.unwrap_or(m.river_commits), tags.unwrap_or(m.river_tags)).await?;
+            }
+        }
     }
     Ok(())
 }
