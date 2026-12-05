@@ -22,6 +22,32 @@ pub struct Config {
     pub github: Option<GithubConfig>,
     #[serde(default)]
     pub status_page: StatusPageConfig,
+    #[serde(default)]
+    pub hive_helper: HiveHelperConfig,
+}
+
+/// Hive's git helper, kept in a directory Bumblebee owns so it can update it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveHelperConfig {
+    /// Where the helper lives; put first on git's PATH. Defaults to <state_dir>/bin.
+    pub dir: Option<PathBuf>,
+    /// Program that installs the helper into `dir` when it's missing, called as
+    /// `<installer> <node> <dir>` (the Nix package's `hive-helper-install`).
+    pub installer: Option<PathBuf>,
+    /// Keep it current: `git hive update` at start and then daily.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
+}
+
+impl Default for HiveHelperConfig {
+    fn default() -> Self {
+        HiveHelperConfig { dir: None, installer: None, auto_update: true }
+    }
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,6 +98,10 @@ impl Config {
 
     pub fn status_key_file(&self) -> PathBuf {
         self.status_page.key_file.clone().unwrap_or_else(|| self.state_dir().join("status-page.key"))
+    }
+
+    pub fn hive_helper_dir(&self) -> PathBuf {
+        self.hive_helper.dir.clone().unwrap_or_else(|| self.state_dir().join("bin"))
     }
 
     /// Hive's device key for this instance: its identity on Hive.

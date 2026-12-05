@@ -89,7 +89,7 @@ async fn main() -> Result<()> {
                 Some(id) => vec![db::mirror(&db, id).await?.with_context(|| format!("no mirror {id}"))?],
                 None => db::mirrors(&db).await?.into_iter().filter(|m| m.paused.is_none()).collect(),
             };
-            let env = git::Env { hive_node: cfg.node.clone(), hive_device_key: cfg.hive_device_key() };
+            let env = git::Env::new(&cfg);
             for m in mirrors {
                 let remotes = git::Remotes {
                     github_url: m.github_url.clone().with_context(|| format!("mirror {} has no github url", m.id))?,
@@ -111,6 +111,13 @@ async fn serve(cfg: config::Config, db: sqlx::SqlitePool) -> Result<()> {
     let listen = cfg.listen.clone();
     let status_key = cfg.status_page.enable.then(|| status::load_or_create_key(&cfg.status_key_file())).transpose()?;
     let app = app::App::new(cfg, db).await?;
+    tokio::spawn(hive::keep_helper_current(
+        app.env.clone(),
+        app.cfg.node.clone(),
+        app.cfg.hive_helper_dir(),
+        app.cfg.hive_helper.installer.clone(),
+        app.cfg.hive_helper.auto_update,
+    ));
     tokio::spawn(app.clone().poll_forever());
     if let Some(key) = status_key {
         tokio::spawn(status::run(app.clone(), key));
@@ -137,6 +144,16 @@ fn check(cfg: &config::Config) -> Result<()> {
     println!("database: ok");
     let git = std::process::Command::new("git").arg("--version").output().context("git isn't on PATH")?;
     print!("{}", String::from_utf8_lossy(&git.stdout));
+    let mut v = std::process::Command::new("git");
+    let env = git::Env::new(cfg);
+    if let Some(dir) = &env.helper_dir {
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        v.env("PATH", std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&rest)))?);
+    }
+    match v.args(["hive", "version"]).output() {
+        Ok(o) if o.status.success() => print!("hive helper: {}", String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("?").to_owned() + "\n"),
+        _ => println!("hive helper: not found (hive:// mirrors won't work): run hive-helper-install, or set hive_helper.installer"),
+    }
     if let Some(gh) = &cfg.github {
         for f in [&gh.client_secret_file, &gh.private_key_file, &gh.webhook_secret_file] {
             config::read_secret(f)?;

@@ -28,8 +28,12 @@ repository, add that key as a maintainer in the repository's Settings. The web
 UI and the status page show the key. Until it's added, the mirror is paused, and
 it's checked again on every poll.
 
-Hive's git helper (`git-remote-hive` / `git-hive`) has to be on `PATH`.
-Install it from any Hive repository's Clone card.
+Bumblebee keeps Hive's git helper (`git-remote-hive` / `git-hive`) in
+`hive_helper.dir` (default `<state_dir>/bin`). When it's missing, Bumblebee runs
+`hive_helper.installer`; after that, it runs `git hive update` daily. The flake's
+`hive-helper` package is that installer: `hive-helper-install [<node>] [<dir>]`
+runs Hive's own install.sh from your node, which checks each file's SHA-256, so it
+always installs the newest release. The binaries are static, so no nix-ld is needed.
 
 ## Run it
 
@@ -54,6 +58,11 @@ client_id = "Iv23li..."
 client_secret_file = "secrets/client-secret"
 private_key_file = "secrets/app.pem"
 webhook_secret_file = "secrets/webhook-secret"
+
+[hive_helper]
+# dir = "state/bin"                    # where the helper lives (first on git's PATH)
+installer = "/path/to/hive-helper-install"   # nix build .#hive-helper
+auto_update = true                     # git hive update, daily
 
 [status_page]
 enable = false                         # true publishes to Freenet
@@ -90,7 +99,6 @@ log print its URL.
   imports = [ inputs.bumblebee.nixosModules.default ];
   services.bumblebee = {
     enable = true;
-    hivePackage = pkgs.callPackage ./hive-helper.nix { };  # provides bin/git-remote-hive and bin/git-hive
     settings = {
       public_url = "https://bumblebee.example";
       status_page.enable = true;

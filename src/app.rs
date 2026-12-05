@@ -39,7 +39,7 @@ impl App {
         };
         let state = cfg.state_dir();
         Ok(Arc::new(App {
-            env: git::Env { hive_node: cfg.node.clone(), hive_device_key: cfg.hive_device_key() },
+            env: git::Env::new(&cfg),
             repos_dir: state.join("repos"),
             slots: Semaphore::new(cfg.concurrency.max(1)),
             locks: Mutex::default(),

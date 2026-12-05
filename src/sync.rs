@@ -213,7 +213,7 @@ mod tests {
             let db = db::open(&root.join("db.sqlite")).await.unwrap();
             let url = |s: &str| format!("file://{}", root.join(s).display());
             World {
-                env: Env { hive_node: "127.0.0.1:1".into(), hive_device_key: root.join("device.key") },
+                env: Env { hive_node: "127.0.0.1:1".into(), hive_device_key: root.join("device.key"), helper_dir: None },
                 remotes: Remotes { github_url: url("github"), github_token: None, hive_url: url("hive") },
                 db,
                 root,

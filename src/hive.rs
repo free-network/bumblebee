@@ -52,6 +52,45 @@ fn parse_maintainers(text: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn helper_installed(dir: &std::path::Path) -> bool {
+    dir.join(format!("git-remote-hive{}", std::env::consts::EXE_SUFFIX)).exists()
+}
+
+/// Keeps Hive's helper in `dir` installed and current: the installer when it's
+/// missing (retried every 10 minutes, the node may not be up yet), else
+/// `git hive update` once a day; the helper replaces itself with the newest
+/// release on the node (pushes from older helpers can go missing).
+pub async fn keep_helper_current(env: Env, node: String, dir: std::path::PathBuf, installer: Option<std::path::PathBuf>, update: bool) {
+    loop {
+        let wait = if !helper_installed(&dir) {
+            match &installer {
+                Some(inst) => {
+                    // the installer is a shell script (Hive's install.sh): no library to call instead
+                    let mut c = tokio::process::Command::new(inst);
+                    c.arg(&node).arg(&dir).kill_on_drop(true);
+                    match git::run(c, "hive helper install").await {
+                        Ok(_) => tracing::info!("installed Hive's git helper in {}", dir.display()),
+                        Err(e) => tracing::warn!("Hive's git helper isn't installed yet: {e:#}"),
+                    }
+                }
+                None => tracing::warn!("Hive's git helper isn't in {} and no installer is configured", dir.display()),
+            }
+            if helper_installed(&dir) { 0 } else { 10 * 60 }
+        } else if update {
+            let mut c = git::command(&env, &[]);
+            c.args(["hive", "update"]);
+            match git::run(c, "hive update").await {
+                Ok(out) => tracing::info!("hive helper: {}", out.trim()),
+                Err(e) => tracing::warn!("hive helper not updated: {e:#}"),
+            }
+            24 * 60 * 60
+        } else {
+            return;
+        };
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    }
+}
+
 /// `hive://<owner key>/<name>` → (owner key, name).
 pub fn parse_url(url: &str) -> Result<(&str, &str)> {
     let Some(rest) = url.strip_prefix("hive://") else { bail!("a Hive address starts with hive://") };

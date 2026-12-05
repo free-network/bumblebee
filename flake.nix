@@ -11,6 +11,7 @@
     {
       packages = forAll (pkgs: rec {
         bumblebee = pkgs.callPackage ./nix/package.nix { };
+        hive-helper = pkgs.callPackage ./nix/hive-helper.nix { };
         default = bumblebee;
       });
 

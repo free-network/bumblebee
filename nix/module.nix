@@ -30,13 +30,14 @@ in
       defaultText = lib.literalExpression "bumblebee.packages.\${system}.bumblebee";
     };
 
-    hivePackage = lib.mkOption {
+    hiveHelper = lib.mkOption {
       type = lib.types.nullOr lib.types.package;
-      default = null;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.hive-helper;
+      defaultText = lib.literalExpression "bumblebee.packages.\${system}.hive-helper";
       description = ''
-        A package with Hive's git helper (`bin/git-remote-hive` and `bin/git-hive`).
-        Needed for hive:// mirrors; Hive builds it with Zig from its own repository
-        and publishes it on Freenet, so it isn't packaged here.
+        Installer for Hive's git helper, run as `<it> <node> <dir>` when the helper is
+        missing; Bumblebee then keeps it current with `git hive update`. null: manage
+        git-remote-hive yourself (put it in /var/lib/bumblebee/bin or on PATH).
       '';
     };
 
@@ -80,7 +81,13 @@ in
       message = "services.bumblebee.github needs services.bumblebee.settings.public_url";
     }];
 
-    services.bumblebee.settings.state_dir = lib.mkDefault "/var/lib/bumblebee";
+    services.bumblebee.settings = {
+      state_dir = lib.mkDefault "/var/lib/bumblebee";
+      hive_helper = {
+        dir = lib.mkDefault "/var/lib/bumblebee/bin";
+        installer = lib.mkIf (cfg.hiveHelper != null) (lib.mkDefault (lib.getExe cfg.hiveHelper));
+      };
+    };
     environment.systemPackages = [ cli ];
 
     users.users.bumblebee = { isSystemUser = true; group = "bumblebee"; home = "/var/lib/bumblebee"; };
@@ -91,7 +98,7 @@ in
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      path = [ pkgs.git ] ++ lib.optional (cfg.hivePackage != null) cfg.hivePackage;
+      path = [ pkgs.git ];
       environment.HOME = "/var/lib/bumblebee";
       serviceConfig = {
         ExecStart = "${lib.getExe cfg.package} --config ${configFile} serve";

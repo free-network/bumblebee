@@ -22,6 +22,14 @@ pub struct Remotes {
 pub struct Env {
     pub hive_node: String,
     pub hive_device_key: PathBuf,
+    /// Searched before PATH, for Hive's helper.
+    pub helper_dir: Option<PathBuf>,
+}
+
+impl Env {
+    pub fn new(cfg: &crate::config::Config) -> Env {
+        Env { hive_node: cfg.node.clone(), hive_device_key: cfg.hive_device_key(), helper_dir: Some(cfg.hive_helper_dir()) }
+    }
 }
 
 pub fn ns(side: Side) -> &'static str {
@@ -46,6 +54,12 @@ pub fn command(env: &Env, extra: &[(String, String)]) -> Command {
     let mut cfg: Vec<(String, String)> = vec![("hive.node".into(), env.hive_node.clone())];
     cfg.extend_from_slice(extra);
     let mut c = Command::new("git");
+    if let Some(dir) = &env.helper_dir {
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&rest)))
+            .expect("helper dir contains no path separator");
+        c.env("PATH", path);
+    }
     c.env("GIT_TERMINAL_PROMPT", "0")
         .env("HIVE_DEVICE_KEY", &env.hive_device_key)
         .env("GIT_CONFIG_COUNT", cfg.len().to_string());
