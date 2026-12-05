@@ -5,7 +5,7 @@ use sqlx::SqlitePool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::db::{self, Mirror, RefState};
+use crate::db::{self, Branches, Mirror, RefState};
 use crate::git::{self, Env, PushRef, Remotes};
 use crate::plan::{self, Action, Side};
 
@@ -40,6 +40,21 @@ pub async fn sync(db: &SqlitePool, env: &Env, repos_dir: &Path, m: &Mirror, remo
     git::fetch(&repo, env, remotes, Side::Github).await?;
     git::fetch(&repo, env, remotes, Side::Hive).await?;
 
+    // branches this mirror covers (None: all); tags always
+    let selected: Option<Vec<String>> = match m.branches() {
+        Branches::All => None,
+        Branches::List(names) => Some(names),
+        Branches::Primary => {
+            let gh = git::default_branch(env, remotes, Side::Github).await?;
+            let primary = match gh {
+                Some(b) => b,
+                None => git::default_branch(env, remotes, Side::Hive)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("neither side has a default branch (HEAD) to follow"))?,
+            };
+            Some(vec![primary])
+        }
+    };
     let previous: BTreeMap<String, RefState> =
         db::ref_states(db, m.id).await?.into_iter().map(|s| (s.name.clone(), s)).collect();
     let (direction, force) = (m.direction(), m.force);
@@ -48,7 +63,11 @@ pub async fn sync(db: &SqlitePool, env: &Env, repos_dir: &Path, m: &Mirror, remo
         let gh = git::read_refs(&repo2, Side::Github)?;
         let hv = git::read_refs(&repo2, Side::Hive)?;
         let local = git::Local::open(&repo2)?;
-        let names: BTreeSet<&String> = gh.keys().chain(hv.keys()).collect();
+        let covered = |name: &str| {
+            name.starts_with("refs/tags/")
+                || selected.as_ref().is_none_or(|s| s.iter().any(|b| name.strip_prefix("refs/heads/") == Some(b.as_str())))
+        };
+        let names: BTreeSet<&String> = gh.keys().chain(hv.keys()).filter(|n| covered(n)).collect();
         let actions: Vec<(String, Action)> = names
             .into_iter()
             .map(|name| {
@@ -229,6 +248,7 @@ mod tests {
                     public: true,
                     github_private: false,
                     paused: None,
+                    branches: db::Branches::All,
                 },
             )
             .await
@@ -289,6 +309,31 @@ mod tests {
         let r = w.sync(&m).await;
         assert!(r.conflicts.is_empty() && r.errors.is_empty(), "{r:?}");
         assert_eq!(w.rev("hive", "main"), w.rev("github", "main"));
+    }
+
+    #[tokio::test]
+    async fn branch_selection() {
+        let w = World::new().await;
+        let mut m = w.mirror(Direction::GithubToHive, false).await;
+        w.commit("base");
+        w.push("github", "main");
+        w.push("github", "main:refs/heads/feature");
+        w.push("github", "main:refs/heads/release");
+        sh(&w.root.join("github"), &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+        db::set_branches(&w.db, m.id, &Branches::Primary).await.unwrap();
+        m = db::mirror(&w.db, m.id).await.unwrap().unwrap();
+        w.sync(&m).await;
+        assert!(w.rev("hive", "refs/heads/main").is_some());
+        assert_eq!(w.rev("hive", "refs/heads/feature"), None);
+
+        db::set_branches(&w.db, m.id, &"release".parse().unwrap()).await.unwrap();
+        m = db::mirror(&w.db, m.id).await.unwrap().unwrap();
+        w.sync(&m).await;
+        assert!(w.rev("hive", "refs/heads/release").is_some());
+        assert_eq!(w.rev("hive", "refs/heads/feature"), None);
+        // main is out of the selection now: left alone, not deleted
+        assert!(w.rev("hive", "refs/heads/main").is_some());
     }
 
     #[tokio::test]

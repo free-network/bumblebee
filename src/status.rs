@@ -261,6 +261,7 @@ mod tests {
                     public,
                     github_private: private,
                     paused: None,
+                    branches: db::Branches::All,
                 },
             )
             .await

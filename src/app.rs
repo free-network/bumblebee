@@ -105,6 +105,9 @@ impl App {
             errors = report.errors.len(),
             "synced"
         );
+        for (name, why) in &report.errors {
+            tracing::warn!(mirror = m.id, "{name}: {why}");
+        }
         if m.river_room.is_some() || m.river_invite.is_some() {
             if let Some(text) = river::message(&m.github_repo, &report.events) {
                 // riverctl's futures aren't Send: run them on a blocking thread of their own

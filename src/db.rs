@@ -69,9 +69,74 @@ pub struct Mirror {
     pub paused: Option<String>,
     pub last_sync_at: Option<i64>,
     pub last_error: Option<String>,
+    pub branches: String,
+    pub branch_list: Option<String>,
+}
+
+/// Which branches a mirror syncs. Tags always sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Branches {
+    All,
+    /// The default branch (GitHub's HEAD, else Hive's), looked up every sync.
+    Primary,
+    List(Vec<String>),
+}
+
+impl Branches {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Branches::All => "all",
+            Branches::Primary => "primary",
+            Branches::List(_) => "list",
+        }
+    }
+    pub fn list(&self) -> Option<String> {
+        match self {
+            Branches::List(v) => Some(v.join(",")),
+            _ => None,
+        }
+    }
+    pub fn describe(&self) -> String {
+        match self {
+            Branches::All => "all branches".into(),
+            Branches::Primary => "primary branch".into(),
+            Branches::List(v) => v.join(", "),
+        }
+    }
+}
+
+impl std::str::FromStr for Branches {
+    type Err = anyhow::Error;
+    /// `all`, `primary`, or a comma-separated list of branch names.
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s.trim() {
+            "all" => Branches::All,
+            "primary" | "default" => Branches::Primary,
+            list => {
+                let names: Vec<String> = list.split(',').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect();
+                anyhow::ensure!(!names.is_empty(), "name at least one branch, or use all or primary");
+                for n in &names {
+                    anyhow::ensure!(
+                        gix::validate::reference::name_partial(n.as_str().into()).is_ok() && !n.starts_with("refs/"),
+                        "not a branch name: {n:?}"
+                    );
+                }
+                Branches::List(names)
+            }
+        })
+    }
 }
 
 impl Mirror {
+    pub fn branches(&self) -> Branches {
+        match (self.branches.as_str(), &self.branch_list) {
+            ("primary", _) => Branches::Primary,
+            ("list", Some(l)) => l.parse().unwrap_or(Branches::List(Vec::new())),
+            ("list", None) => Branches::List(Vec::new()),
+            _ => Branches::All,
+        }
+    }
+
     pub fn direction(&self) -> Direction {
         // the CHECK constraint keeps this valid
         self.direction.parse().expect("direction checked by the schema")
@@ -89,12 +154,13 @@ pub struct NewMirror<'a> {
     pub public: bool,
     pub github_private: bool,
     pub paused: Option<&'a str>,
+    pub branches: Branches,
 }
 
 pub async fn insert_mirror(db: &SqlitePool, m: NewMirror<'_>) -> Result<i64> {
     let id = sqlx::query(
-        "INSERT INTO mirrors (owner_github_id, github_repo, installation_id, github_url, hive_url, direction, force, public, github_private, paused)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO mirrors (owner_github_id, github_repo, installation_id, github_url, hive_url, direction, force, public, github_private, paused, branches, branch_list)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(m.owner_github_id)
     .bind(m.github_repo)
@@ -106,6 +172,8 @@ pub async fn insert_mirror(db: &SqlitePool, m: NewMirror<'_>) -> Result<i64> {
     .bind(m.public)
     .bind(m.github_private)
     .bind(m.paused)
+    .bind(m.branches.kind())
+    .bind(m.branches.list())
     .execute(db)
     .await?
     .last_insert_rowid();
@@ -136,6 +204,16 @@ pub async fn mirrors_for_repo(db: &SqlitePool, github_repo: &str) -> Result<Vec<
 
 pub async fn delete_mirror(db: &SqlitePool, id: i64) -> Result<()> {
     sqlx::query("DELETE FROM mirrors WHERE id = ?").bind(id).execute(db).await?;
+    Ok(())
+}
+
+pub async fn set_branches(db: &SqlitePool, id: i64, b: &Branches) -> Result<()> {
+    sqlx::query("UPDATE mirrors SET branches = ?, branch_list = ? WHERE id = ?")
+        .bind(b.kind())
+        .bind(b.list())
+        .bind(id)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -248,12 +326,18 @@ mod tests {
                 public: true,
                 github_private: false,
                 paused: None,
+                branches: "main, release".parse().unwrap(),
             },
         )
         .await
         .unwrap();
         let m = mirror(&db, id).await.unwrap().unwrap();
         assert_eq!(m.direction(), Direction::Both);
+        assert_eq!(m.branches(), Branches::List(vec!["main".into(), "release".into()]));
+        set_branches(&db, id, &Branches::Primary).await.unwrap();
+        assert_eq!(mirror(&db, id).await.unwrap().unwrap().branches(), Branches::Primary);
+        assert!("a..b".parse::<Branches>().is_err());
+        assert!(" , ".parse::<Branches>().is_err());
         assert_eq!(mirrors_for_repo(&db, "O/R").await.unwrap().len(), 1);
         assert_eq!(next_status_version(&db).await.unwrap(), 1);
         assert_eq!(next_status_version(&db).await.unwrap(), 2);

@@ -95,6 +95,21 @@ pub async fn fetch(repo: &Path, env: &Env, remotes: &Remotes, side: Side) -> Res
     run(c, &format!("fetch from {}", side.name())).await.map(drop)
 }
 
+/// The branch `side`'s HEAD points at, if it has one (an empty repository doesn't).
+pub async fn default_branch(env: &Env, remotes: &Remotes, side: Side) -> Result<Option<String>> {
+    let mut c = git(Path::new("."), env, remotes, side);
+    c.args(["ls-remote", "--symref", remotes.url(side), "HEAD"]);
+    let out = run(c, &format!("ls-remote {}", side.name())).await?;
+    Ok(parse_symref(&out))
+}
+
+/// `ref: refs/heads/main\tHEAD` → `main`.
+fn parse_symref(out: &str) -> Option<String> {
+    out.lines()
+        .find_map(|l| l.strip_prefix("ref: ")?.strip_suffix("\tHEAD")?.strip_prefix("refs/heads/"))
+        .map(String::from)
+}
+
 pub struct PushRef {
     /// refs/heads/x or refs/tags/y
     pub name: String,
@@ -233,5 +248,11 @@ mod tests {
         assert!(r["refs/heads/main"].is_err());
         assert_eq!(r["refs/tags/old"], Ok(()));
         assert_eq!(r.len(), 3);
+    }
+
+    #[test]
+    fn symref() {
+        assert_eq!(parse_symref("ref: refs/heads/trunk\tHEAD\nabc\tHEAD\n").as_deref(), Some("trunk"));
+        assert_eq!(parse_symref(""), None);
     }
 }

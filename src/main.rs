@@ -57,9 +57,14 @@ enum MirrorCmd {
         /// Leave it off the status page.
         #[arg(long)]
         private: bool,
+        /// all, primary (the default branch) or a comma-separated list. Tags always sync.
+        #[arg(long, default_value = "all")]
+        branches: db::Branches,
     },
     List,
     Remove { id: i64 },
+    /// Which branches to sync: all, primary, or a comma-separated list.
+    Branches { id: i64, branches: db::Branches },
     /// Announce this mirror's changes in a River room. No invite: stop announcing.
     River { id: i64, invite: Option<String> },
 }
@@ -149,7 +154,7 @@ fn check(cfg: &config::Config) -> Result<()> {
 
 async fn mirror_cmd(db: &sqlx::SqlitePool, cmd: MirrorCmd) -> Result<()> {
     match cmd {
-        MirrorCmd::Add { github_repo, hive_url, direction, force, installation, github_url, private } => {
+        MirrorCmd::Add { github_repo, hive_url, direction, force, installation, github_url, private, branches } => {
             anyhow::ensure!(
                 installation.is_some() || github_url.is_some(),
                 "give --installation (GitHub App) or --github-url"
@@ -168,6 +173,7 @@ async fn mirror_cmd(db: &sqlx::SqlitePool, cmd: MirrorCmd) -> Result<()> {
                     public: !private,
                     github_private: false,
                     paused: None,
+                    branches,
                 },
             )
             .await?;
@@ -176,16 +182,18 @@ async fn mirror_cmd(db: &sqlx::SqlitePool, cmd: MirrorCmd) -> Result<()> {
         MirrorCmd::List => {
             for m in db::mirrors(db).await? {
                 println!(
-                    "{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}",
                     m.id,
                     m.github_repo,
                     m.direction().arrow(),
+                    m.branches().describe(),
                     m.hive_url,
                     m.paused.as_deref().or(m.last_error.as_deref()).unwrap_or("ok")
                 );
             }
         }
         MirrorCmd::Remove { id } => db::delete_mirror(db, id).await?,
+        MirrorCmd::Branches { id, branches } => db::set_branches(db, id, &branches).await?,
         MirrorCmd::River { id, invite } => db::set_river(db, id, invite.as_deref(), None).await?,
     }
     Ok(())

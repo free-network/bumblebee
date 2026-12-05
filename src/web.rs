@@ -42,6 +42,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/mirrors/{id}/delete", post(delete_mirror))
         .route("/mirrors/{id}/check", post(check_mirror))
         .route("/mirrors/{id}/river", post(river_mirror))
+        .route("/mirrors/{id}/branches", post(branches_mirror))
         .route("/webhook", post(webhook))
         .route("/healthz", get(|| async { "ok" }))
         .layer(sessions)
@@ -183,6 +184,7 @@ async fn index(State(app): State<Arc<App>>, session: Session) -> Res<Html<String
                         option { value: "hive_to_github", "Hive → GitHub" }
                     }
                 }
+                {branch_fields(&db::Branches::All)}
                 label { input { r#type: "checkbox", name: "force" } " one-way only: the source always wins (force push)" }
                 label { input { r#type: "checkbox", name: "public", checked: true } " list on the public status page (private repositories never are)" }
                 button { "Add mirror" }
@@ -206,7 +208,17 @@ fn mirror_row(m: &Mirror) -> Element {
     rsx! {
         tr {
             td { a { href: "https://github.com/{m.github_repo}", "{m.github_repo}" } }
-            td { "{m.direction().arrow()}" if m.force { " (forced)" } }
+            td {
+                "{m.direction().arrow()}" if m.force { " (forced)" }
+                br {}
+                details {
+                    summary { class: "muted", "{m.branches().describe()}" }
+                    form { method: "post", action: "/mirrors/{m.id}/branches",
+                        {branch_fields(&m.branches())}
+                        button { "Save" }
+                    }
+                }
+            }
             td { code { "{m.hive_url}" } }
             td { {state} }
             td {
@@ -229,6 +241,23 @@ fn mirror_row(m: &Mirror) -> Element {
                 }
             }
         }
+    }
+}
+
+/// The branches choice; the list box only counts for "these branches".
+fn branch_fields(current: &db::Branches) -> Element {
+    let kind = current.kind();
+    let list = current.list().unwrap_or_default();
+    rsx! {
+        label { "Branches"
+            select { name: "branches",
+                option { value: "all", selected: kind == "all", "all branches" }
+                option { value: "primary", selected: kind == "primary", "primary branch only" }
+                option { value: "list", selected: kind == "list", "these branches:" }
+            }
+        }
+        label { input { r#type: "text", name: "branch_list", value: "{list}", placeholder: "main, release" } }
+        p { class: "muted", "Tags always sync. Branches left out are left alone on both sides." }
     }
 }
 
@@ -270,6 +299,34 @@ struct NewMirrorForm {
     direction: String,
     force: Option<String>,
     public: Option<String>,
+    branches: String,
+    branch_list: Option<String>,
+}
+
+/// The form's branches choice: all, primary, or the listed ones.
+fn branches_from(kind: &str, list: Option<&str>) -> anyhow::Result<db::Branches> {
+    match kind {
+        "list" => list.unwrap_or("").parse(),
+        other => other.parse(),
+    }
+}
+
+#[derive(Deserialize)]
+struct BranchesForm {
+    branches: String,
+    branch_list: Option<String>,
+}
+
+async fn branches_mirror(
+    State(app): State<Arc<App>>,
+    session: Session,
+    Path(id): Path<i64>,
+    Form(f): Form<BranchesForm>,
+) -> Res<Redirect> {
+    let m = owned_mirror(&app, &session, id).await?;
+    db::set_branches(&app.db, m.id, &branches_from(&f.branches, f.branch_list.as_deref())?).await?;
+    app.trigger(m.id);
+    Ok(Redirect::to("/"))
 }
 
 async fn create_mirror(State(app): State<Arc<App>>, session: Session, Form(f): Form<NewMirrorForm>) -> Res<Redirect> {
@@ -282,6 +339,7 @@ async fn create_mirror(State(app): State<Arc<App>>, session: Session, Form(f): F
     }
     let hive_url = f.hive_url.trim();
     crate::hive::parse_url(hive_url)?;
+    let branches = branches_from(&f.branches, f.branch_list.as_deref())?;
     // re-check on the server: the user must be an admin of a repo the App is installed on
     let repo = gh
         .user_repos(&u.token)
@@ -302,6 +360,7 @@ async fn create_mirror(State(app): State<Arc<App>>, session: Session, Form(f): F
             public: f.public.is_some() && !repo.private,
             github_private: repo.private,
             paused: None,
+            branches,
         },
     )
     .await?;
@@ -397,6 +456,8 @@ mod tests {
             paused: None,
             last_sync_at: None,
             last_error: Some("<script>x</script>".into()),
+            branches: "list".into(),
+            branch_list: Some("main,dev".into()),
         };
         let Html(html) = page("t", rsx! { table { {mirror_row(&m)} } });
         assert!(html.starts_with("<!doctype html>"));
@@ -404,5 +465,9 @@ mod tests {
         assert!(html.contains("github → hive"));
         assert!(html.contains("&#60;script&#62;"), "{html}");
         assert!(!html.contains("<script>x"));
+        assert!(html.contains("main, dev"));
+        assert!(branches_from("list", Some("a, b")).is_ok());
+        assert!(branches_from("list", Some("")).is_err());
+        assert_eq!(branches_from("primary", Some("ignored")).unwrap(), db::Branches::Primary);
     }
 }
