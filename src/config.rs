@@ -86,7 +86,22 @@ fn default_concurrency() -> usize {
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        let cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        cfg.absolute()
+    }
+
+    /// Paths handed to git (which runs in each mirror's repo) must not be relative.
+    fn absolute(mut self) -> Result<Self> {
+        self.state_dir = Some(std::path::absolute(self.state_dir())?);
+        let abs = |p: &mut Option<PathBuf>| -> Result<()> {
+            if let Some(x) = p {
+                *x = std::path::absolute(&*x)?;
+            }
+            Ok(())
+        };
+        abs(&mut self.hive_helper.dir)?;
+        abs(&mut self.hive_helper.installer)?;
+        Ok(self)
     }
 
     pub fn state_dir(&self) -> PathBuf {
@@ -130,5 +145,7 @@ mod tests {
         let c: Config = toml::from_str("poll_interval = \"30s\"\n[status_page]\nenable = true").unwrap();
         assert_eq!(c.poll_interval, Duration::from_secs(30));
         assert!(c.status_page.enable);
+        let c = c.absolute().unwrap();
+        assert!(c.state_dir().is_absolute() && c.hive_helper_dir().is_absolute() && c.hive_device_key().is_absolute());
     }
 }
