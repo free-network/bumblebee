@@ -1,4 +1,4 @@
-{ lib, rustPlatform, git }:
+{ lib, rustPlatform, git, pkg-config, sqlite }:
 
 rustPlatform.buildRustPackage {
   pname = "bumblebee";
@@ -17,6 +17,9 @@ rustPlatform.buildRustPackage {
   };
 
   cargoLock.lockFile = ../Cargo.lock;
+
+  nativeBuildInputs = [ pkg-config ];
+  buildInputs = [ sqlite ];
 
   # tests drive real git against file:// remotes
   nativeCheckInputs = [ git ];

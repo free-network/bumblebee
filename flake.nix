@@ -14,6 +14,12 @@
         default = bumblebee;
       });
 
+      nixosModules.default = import ./nix/module.nix self;
+
+      checks = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: {
+        vm = import ./nix/test.nix { inherit self; pkgs = nixpkgs.legacyPackages.${system}; };
+      });
+
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.bumblebee ];
