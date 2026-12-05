@@ -10,7 +10,9 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tower_sessions::cookie::SameSite;
-use tower_sessions::{MemoryStore, Session, SessionManagerLayer};
+use tower_sessions::session_store::ExpiredDeletion;
+use tower_sessions::{Expiry, Session, SessionManagerLayer};
+use tower_sessions_sqlx_store::SqliteStore;
 
 use crate::app::App;
 use crate::db::{self, Direction, Mirror};
@@ -28,8 +30,11 @@ struct SessionUser {
 
 pub fn router(app: Arc<App>) -> Router {
     let secure = app.cfg.public_url.as_deref().is_some_and(|u| u.starts_with("https://"));
-    // ponytail: in-memory sessions, users sign in again after a restart
-    let sessions = SessionManagerLayer::new(MemoryStore::default())
+    // the table comes from our migrations (0003), so the store's own migrate() isn't called
+    let store = SqliteStore::new(app.db.clone());
+    tokio::spawn(store.clone().continuously_delete_expired(std::time::Duration::from_secs(3600)));
+    let sessions = SessionManagerLayer::new(store)
+        .with_expiry(Expiry::OnInactivity(tower_sessions::cookie::time::Duration::days(30)))
         .with_secure(secure)
         // Lax: the OAuth callback is a cross-site navigation; cross-site POSTs still carry no cookie
         .with_same_site(SameSite::Lax);
@@ -188,16 +193,31 @@ fn ago(t: Option<i64>) -> String {
     }
 }
 
-async fn admin_repos(app: &App, u: &SessionUser) -> Res<Vec<crate::github::Repo>> {
+async fn admin_repos(app: &App, session: &Session, u: &SessionUser) -> Res<Vec<crate::github::Repo>> {
     let gh = app.github.as_ref().context("GitHub isn't configured")?;
-    Ok(gh.user_repos(&u.token).await?.into_iter().filter(|r| r.permissions.admin).collect())
+    match gh.user_repos(&u.token).await {
+        Ok(repos) => Ok(repos.into_iter().filter(|r| r.permissions.admin).collect()),
+        // the sign-in token expired or was revoked: sign in again (GitHub skips the consent screen)
+        Err(e) if is_unauthorized(&e) => {
+            session.flush().await?;
+            Err(AppError(NeedsSignIn.into()))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn is_unauthorized(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<octocrab::Error>(),
+        Some(octocrab::Error::GitHub { source, .. }) if source.status_code == StatusCode::UNAUTHORIZED
+    )
 }
 
 /// Wizard, step 1: which GitHub repository.
 async fn new_github(State(app): State<Arc<App>>, session: Session) -> Res<Html<String>> {
     let u = require_user(&session).await?;
     let gh = app.github.as_ref().context("GitHub isn't configured")?;
-    let repos = admin_repos(&app, &u).await?;
+    let repos = admin_repos(&app, &session, &u).await?;
     let install = gh.install_url();
     Ok(ui::page("Add a mirror", Some(&u.login), rsx! {
         h1 { "Add a mirror" }
@@ -241,7 +261,7 @@ struct WizardQuery {
 /// Wizard, step 2: which Hive repository, and Bumblebee's key to add there.
 async fn new_hive(State(app): State<Arc<App>>, session: Session, Query(q): Query<WizardQuery>) -> Res<Html<String>> {
     let u = require_user(&session).await?;
-    let repo = admin_repos(&app, &u).await?.into_iter().find(|r| r.full_name == q.repo).context("pick a repository from the list")?;
+    let repo = admin_repos(&app, &session, &u).await?.into_iter().find(|r| r.full_name == q.repo).context("pick a repository from the list")?;
     Ok(hive_step(&app, &u, &repo.full_name, q.hive_url.as_deref().unwrap_or(""), None).await)
 }
 
@@ -277,7 +297,7 @@ async fn hive_step(app: &App, u: &SessionUser, repo: &str, hive_url: &str, error
 /// Wizard, step 3: direction, branches, visibility; shows whether Bumblebee can push to Hive yet.
 async fn new_options(State(app): State<Arc<App>>, session: Session, Query(q): Query<WizardQuery>) -> Res<Html<String>> {
     let u = require_user(&session).await?;
-    let repo = admin_repos(&app, &u).await?.into_iter().find(|r| r.full_name == q.repo).context("pick a repository from the list")?;
+    let repo = admin_repos(&app, &session, &u).await?.into_iter().find(|r| r.full_name == q.repo).context("pick a repository from the list")?;
     let hive_url = q.hive_url.as_deref().unwrap_or("").trim().to_string();
     if let Err(e) = crate::hive::parse_url(&hive_url) {
         return Ok(hive_step(&app, &u, &repo.full_name, &hive_url, Some(format!("{e:#}"))).await);
@@ -398,7 +418,6 @@ async fn branches_mirror(
 
 async fn create_mirror(State(app): State<Arc<App>>, session: Session, Form(f): Form<NewMirrorForm>) -> Res<Redirect> {
     let u = require_user(&session).await?;
-    let gh = app.github.as_ref().context("GitHub isn't configured")?;
     let direction: Direction = f.direction.parse()?;
     let force = f.force.is_some();
     if force && direction == Direction::Both {
@@ -408,11 +427,10 @@ async fn create_mirror(State(app): State<Arc<App>>, session: Session, Form(f): F
     crate::hive::parse_url(hive_url)?;
     let branches = branches_from(&f.branches, f.branch_list.as_deref())?;
     // re-check on the server: the user must be an admin of a repo the App is installed on
-    let repo = gh
-        .user_repos(&u.token)
+    let repo = admin_repos(&app, &session, &u)
         .await?
         .into_iter()
-        .find(|r| r.full_name == f.repo && r.permissions.admin)
+        .find(|r| r.full_name == f.repo)
         .with_context(|| format!("you aren't an admin of {} or the app isn't installed there", f.repo))?;
     let id = db::insert_mirror(
         &app.db,

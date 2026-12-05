@@ -28,7 +28,7 @@ One Rust binary: daemon, web UI and CLI. Rust because the neighbours (freenet-st
 
 ## Components
 
-1. **Auth and web UI:** `/login` → GitHub App OAuth → session (in memory, so users sign in again after a restart). The dashboard shows mirror cards with state, conflicts, branch selection, River and settings. A three-step wizard adds a mirror:
+1. **Auth and web UI:** `/login` → GitHub App OAuth → session, stored in SQLite (`tower-sessions-sqlx-store`, table from migration 0003) and kept for 30 days of inactivity. When GitHub rejects an expired sign-in token, the session is dropped and the user goes through `/login` again; GitHub skips the consent screen. The dashboard shows mirror cards with state, conflicts, branch selection, River and settings. A three-step wizard adds a mirror:
    1. Pick the GitHub repo. A filterable list shows admin repos with the app installed, plus "My repository isn't listed here" → the App's install page.
    2. Enter the Hive address. Bumblebee's key is shown with a copy button.
    3. Choose the direction, branches, force and status-page listing. This step also does a live check of whether Bumblebee can already push.
@@ -48,10 +48,9 @@ One Rust binary: daemon, web UI and CLI. Rust because the neighbours (freenet-st
 
 ## Data model
 
-Migrations: `0001_init` (`users`, `mirrors`, `refs_state`, `status_page`) and `0002_branch_selection` (`mirrors.branches`, `mirrors.branch_list`).
+Migrations: `0001_init` (`users`, `mirrors`, `refs_state`, `status_page`), `0002_branch_selection` (`mirrors.branches`, `mirrors.branch_list`) and `0003_sessions` (`tower_sessions`).
 
 ## Open items
 
 - **Issue sync:** GitHub → Hive can reuse `git hive import github --yes` (incremental, journaled; needs Bumblebee as an issue moderator too). Hive → GitHub would read via MCP `issues`/`thread` and post via octocrab, with a mapping table plus a `<!-- bumblebee:hive:<id> -->` marker against echo loops. Posting needs Bumblebee to be paired, and the MCP posting tools must post on the call when a program drives them.
 - **Issue announcements on River:** these come with issue sync.
-- **Persistent sessions:** move to a database-backed store if restarts signing everyone out becomes a problem.
