@@ -1,5 +1,8 @@
 mod config;
 mod db;
+mod git;
+mod plan;
+mod sync;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -22,6 +25,8 @@ enum Command {
     /// Manage mirrors from the command line (the web UI does the same).
     #[command(subcommand)]
     Mirror(MirrorCmd),
+    /// Sync one mirror now, or all active ones.
+    Sync { id: Option<i64> },
 }
 
 #[derive(Subcommand)]
@@ -63,6 +68,26 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Check => check(&cfg),
         Command::Mirror(cmd) => mirror_cmd(&db, cmd).await,
+        Command::Sync { id } => {
+            let mirrors = match id {
+                Some(id) => vec![db::mirror(&db, id).await?.with_context(|| format!("no mirror {id}"))?],
+                None => db::mirrors(&db).await?.into_iter().filter(|m| m.paused.is_none()).collect(),
+            };
+            let env = git::Env { hive_node: cfg.node.clone(), hive_device_key: cfg.hive_device_key() };
+            for m in mirrors {
+                let remotes = git::Remotes {
+                    github_url: m.github_url.clone().with_context(|| format!("mirror {} has no github url", m.id))?,
+                    github_token: None,
+                    hive_url: m.hive_url.clone(),
+                };
+                let r = sync::sync(&db, &env, &state.join("repos"), &m, &remotes).await?;
+                println!("mirror {}: {} changes, {} conflicts, {} errors", m.id, r.events.len(), r.conflicts.len(), r.errors.len());
+                for (name, why) in r.conflicts.iter().chain(&r.errors) {
+                    println!("  {name}: {why}");
+                }
+            }
+            Ok(())
+        }
     }
 }
 
