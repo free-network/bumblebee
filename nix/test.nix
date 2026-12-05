@@ -15,7 +15,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("bumblebee.service")
     machine.wait_for_open_port(8470)
     machine.succeed("curl -sf http://127.0.0.1:8470/healthz")
-    machine.succeed("curl -sf http://127.0.0.1:8470/ | grep -q Bumblebee")
+    machine.succeed("curl -sf -o /tmp/index.html http://127.0.0.1:8470/ && grep -q Bumblebee /tmp/index.html")
 
     # two bare repositories stand in for GitHub and Hive; root inspects repos bumblebee owns
     machine.succeed("git config --system safe.directory '*'")
