@@ -91,7 +91,8 @@ incus exec atlas:freenet-prod-mkg -- sh -c 'runuser -u bumblebee -- env HOME=/va
 Mirror and ref state (read-only):
 
 ```sh
-incus exec atlas:freenet-prod-mkg -- nix-shell -p sqlite --run "sqlite3 -readonly /var/lib/bumblebee/bumblebee.sqlite 'SELECT id, github_repo, direction, branches, paused, last_error FROM mirrors'"
+incus exec atlas:freenet-prod-mkg -- nix run nixpkgs#sqlite -- -readonly /var/lib/bumblebee/bumblebee.sqlite 'SELECT id, github_repo, direction, branches, river_commits, river_tags, paused, last_error FROM mirrors'
+incus exec atlas:freenet-prod-mkg -- nix run nixpkgs#sqlite -- -readonly /var/lib/bumblebee/bumblebee.sqlite 'SELECT max(version) FROM _sqlx_migrations'   # applied migrations
 ```
 
 ## Rotating GitHub App secrets
@@ -111,6 +112,8 @@ The App's settings are described in `docs/github-app.md`: callback
 read & write, events Push/Create/Delete.
 
 ## Gotchas
+
+- The container has no `nixpkgs` channel: `nix-shell -p …` fails; use `nix run nixpkgs#<pkg> -- …`.
 
 - `bumblebee serve` fails at start if a GitHub secret file is missing or the
   private key can't fetch the App (`GET /app`). Check the journal first.
