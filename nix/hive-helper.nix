@@ -6,7 +6,7 @@
 #   hive-helper-install [<node host:port>] [<dir>]    defaults: 127.0.0.1:7509, ~/.local/bin
 #
 # The binaries are statically linked: no nix-ld needed.
-{ writeShellApplication, curl, coreutils }:
+{ writeShellApplication, runtimeShell, curl, coreutils }:
 
 writeShellApplication {
   name = "hive-helper-install";
@@ -20,6 +20,7 @@ writeShellApplication {
     trap 'rm -f "$script"' EXIT
     # a node that hasn't had Hive's tools yet fetches them while asked: a few tries
     curl -fsS --retry 3 --retry-delay 5 -o "$script" "$base/install.sh"
-    BIN="$dir" sh "$script" "$base"
+    # install.sh is POSIX sh; run it with this script's own shell (services have no `sh` on PATH)
+    BIN="$dir" ${runtimeShell} "$script" "$base"
   '';
 }
