@@ -1,1 +1,5 @@
 target
+/result
+/bumblebee.toml
+/state
+/state.log
