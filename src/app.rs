@@ -24,6 +24,8 @@ pub struct App {
     locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     slots: Semaphore,
     identity: tokio::sync::OnceCell<String>,
+    /// Fired after each sync; the status page republishes.
+    pub status_dirty: tokio::sync::Notify,
 }
 
 impl App {
@@ -42,6 +44,7 @@ impl App {
             slots: Semaphore::new(cfg.concurrency.max(1)),
             locks: Mutex::default(),
             identity: tokio::sync::OnceCell::new(),
+            status_dirty: tokio::sync::Notify::new(),
             github,
             db,
             cfg,
@@ -67,7 +70,15 @@ impl App {
         if m.paused.as_deref().is_some_and(|p| p != UNAUTHORIZED) {
             return Ok(None);
         }
-        let ok = self.authorized(&m).await?;
+        let ok = match self.authorized(&m).await {
+            Ok(ok) => ok,
+            Err(e) => {
+                // shown in the UI and on the status page, like any failed sync
+                db::finish_sync(&self.db, m.id, Some(&format!("checking Hive maintainers: {e:#}"))).await?;
+                self.status_dirty.notify_one();
+                return Err(e);
+            }
+        };
         if ok != m.paused.is_none() {
             db::set_paused(&self.db, m.id, (!ok).then_some(UNAUTHORIZED)).await?;
         }
@@ -84,6 +95,7 @@ impl App {
             Err(e) => Some(format!("{e:#}")),
         };
         db::finish_sync(&self.db, m.id, error.as_deref()).await?;
+        self.status_dirty.notify_one();
         let report = result?;
         tracing::info!(
             mirror = m.id,

@@ -8,6 +8,7 @@ anyhow = "1.0.105"
 axum = "0.8.9"
 base64 = "0.23.1"
 bs58 = "0.5.1"
+byteorder = "1.5.1"
 ciborium = "0.2.2"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "signals", "hooks"] }
@@ -30,6 +31,7 @@ sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
 tar = "0.4.46"
 tokio = { version = "1.54.1", features = ["full"] }
+tokio-tungstenite = "0.27"
 toml = "1.2.3"
 tower-sessions = "0.15.0"
 tracing = "0.1.44"

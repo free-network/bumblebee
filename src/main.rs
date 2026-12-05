@@ -5,6 +5,7 @@ mod git;
 mod github;
 mod hive;
 mod plan;
+mod status;
 mod sync;
 mod web;
 
@@ -100,8 +101,12 @@ async fn main() -> Result<()> {
 
 async fn serve(cfg: config::Config, db: sqlx::SqlitePool) -> Result<()> {
     let listen = cfg.listen.clone();
+    let status_key = cfg.status_page.enable.then(|| status::load_or_create_key(&cfg.status_key_file())).transpose()?;
     let app = app::App::new(cfg, db).await?;
     tokio::spawn(app.clone().poll_forever());
+    if let Some(key) = status_key {
+        tokio::spawn(status::run(app.clone(), key));
+    }
     let listener = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("listening on {listen}"))?;
     tracing::info!("listening on {listen}");
     axum::serve(listener, web::router(app)).with_graceful_shutdown(shutdown()).await?;
@@ -131,6 +136,10 @@ fn check(cfg: &config::Config) -> Result<()> {
         println!("github app {}: secrets readable", gh.app_id);
     } else {
         println!("github: not configured (no web sign-in; mirrors use --github-url)");
+    }
+    if cfg.status_page.enable {
+        let key = status::load_or_create_key(&cfg.status_key_file())?;
+        println!("status page: {}", status::page_url(&cfg.node, &key));
     }
     Ok(())
 }

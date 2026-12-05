@@ -1,1 +1,61 @@
 <!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bumblebee mirrors</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 64rem; margin: 0 auto; padding: 1rem; color: #222; background: #fffdf5; }
+  h1 { border-bottom: 2px solid #f5c518; padding-bottom: .4rem; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #eee; vertical-align: top; }
+  code { background: #f3f0e0; padding: 0 .25rem; border-radius: 3px; word-break: break-all; }
+  .ok { color: #1b7f3b; } .conflict, .paused { color: #a15c00; } .error { color: #b00020; } .pending, .muted { color: #666; }
+</style>
+</head>
+<body>
+<h1>🐝 Bumblebee mirrors</h1>
+<p class="muted">Repositories this Bumblebee keeps in step between GitHub and Hive. <span id="updated"></span></p>
+<table>
+  <thead><tr><th>GitHub</th><th>Direction</th><th>Hive</th><th>State</th><th>Last sync</th></tr></thead>
+  <tbody id="mirrors"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+</table>
+<p id="key" class="muted"></p>
+<script>
+"use strict";
+const ARROWS = { github_to_hive: "GitHub → Hive", hive_to_github: "Hive → GitHub", both: "GitHub ↔ Hive" };
+const when = (t) => (t ? new Date(t * 1000).toLocaleString() : "never");
+// Builds an element; text goes in as textContent, never as HTML.
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  for (const k of kids) e.append(k);
+  return e;
+}
+fetch("data.json", { cache: "no-store" })
+  .then((r) => r.json())
+  .then((data) => {
+    document.getElementById("updated").textContent = `Updated ${when(data.updated_at)}.`;
+    const body = document.getElementById("mirrors");
+    body.replaceChildren();
+    if (!data.mirrors.length) body.append(el("tr", {}, el("td", { colSpan: 5, className: "muted", textContent: "No public mirrors yet." })));
+    for (const m of data.mirrors) {
+      const state = el("td", { className: m.state, textContent: m.state });
+      if (m.conflicts.length) state.append(el("br"), el("small", { textContent: m.conflicts.join(", ") }));
+      body.append(el("tr", {},
+        el("td", {}, el("a", { href: `https://github.com/${m.github}`, textContent: m.github })),
+        el("td", { textContent: ARROWS[m.direction] || m.direction }),
+        el("td", {}, el("code", { textContent: m.hive })),
+        state,
+        el("td", { textContent: when(m.last_sync_at) })));
+    }
+    if (data.hive_key) {
+      const p = document.getElementById("key");
+      p.append("To mirror into your Hive repository, add this Hive key as its maintainer: ", el("code", { textContent: data.hive_key }));
+    }
+  })
+  .catch((e) => {
+    document.getElementById("mirrors").replaceChildren(el("tr", {}, el("td", { colSpan: 5, className: "error", textContent: `Couldn't load data.json: ${e}` })));
+  });
+</script>
+</body>
+</html>
