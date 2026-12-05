@@ -61,8 +61,23 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
     }
 }
 
+/// Raised for pages that need a signed-in user; answered with a redirect to sign in.
+#[derive(Debug)]
+struct NeedsSignIn;
+
+impl std::fmt::Display for NeedsSignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("sign in first")
+    }
+}
+
+impl std::error::Error for NeedsSignIn {}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        if self.0.is::<NeedsSignIn>() {
+            return Redirect::to("/login").into_response();
+        }
         tracing::warn!("request failed: {:#}", self.0);
         let body = ui::page("Something went wrong", None, rsx! {
             section { class: "card wizard",
@@ -82,7 +97,7 @@ async fn user(session: &Session) -> Res<Option<SessionUser>> {
 }
 
 async fn require_user(session: &Session) -> Res<SessionUser> {
-    user(session).await?.ok_or_else(|| AppError(anyhow::anyhow!("sign in first")))
+    user(session).await?.ok_or_else(|| AppError(NeedsSignIn.into()))
 }
 
 async fn owned_mirror(app: &App, session: &Session, id: i64) -> Res<Mirror> {
