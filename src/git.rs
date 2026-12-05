@@ -42,16 +42,10 @@ impl Remotes {
 
 /// git with per-run config passed through the environment (GIT_CONFIG_*), so
 /// tokens never show up in `ps` or in the repository's config file.
-fn git(repo: &Path, env: &Env, remotes: &Remotes, side: Side) -> Command {
+pub fn command(env: &Env, extra: &[(String, String)]) -> Command {
     let mut cfg: Vec<(String, String)> = vec![("hive.node".into(), env.hive_node.clone())];
-    if side == Side::Github {
-        if let Some(tok) = &remotes.github_token {
-            let basic = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{tok}"));
-            cfg.push(("http.https://github.com/.extraheader".into(), format!("Authorization: Basic {basic}")));
-        }
-    }
+    cfg.extend_from_slice(extra);
     let mut c = Command::new("git");
-    c.arg("-C").arg(repo);
     c.env("GIT_TERMINAL_PROMPT", "0")
         .env("HIVE_DEVICE_KEY", &env.hive_device_key)
         .env("GIT_CONFIG_COUNT", cfg.len().to_string());
@@ -62,7 +56,20 @@ fn git(repo: &Path, env: &Env, remotes: &Remotes, side: Side) -> Command {
     c
 }
 
-async fn run(mut c: Command, what: &str) -> Result<String> {
+fn git(repo: &Path, env: &Env, remotes: &Remotes, side: Side) -> Command {
+    let mut extra = Vec::new();
+    if side == Side::Github {
+        if let Some(tok) = &remotes.github_token {
+            let basic = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{tok}"));
+            extra.push(("http.https://github.com/.extraheader".into(), format!("Authorization: Basic {basic}")));
+        }
+    }
+    let mut c = command(env, &extra);
+    c.arg("-C").arg(repo);
+    c
+}
+
+pub async fn run(mut c: Command, what: &str) -> Result<String> {
     let out = c.output().await.with_context(|| format!("running git for {what}"))?;
     if !out.status.success() {
         bail!("git {what} failed: {}", String::from_utf8_lossy(&out.stderr).trim());

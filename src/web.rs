@@ -40,6 +40,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/mirrors", post(create_mirror))
         .route("/mirrors/{id}/sync", post(sync_mirror))
         .route("/mirrors/{id}/delete", post(delete_mirror))
+        .route("/mirrors/{id}/check", post(check_mirror))
         .route("/webhook", post(webhook))
         .route("/healthz", get(|| async { "ok" }))
         .layer(sessions)
@@ -129,6 +130,10 @@ async fn index(State(app): State<Arc<App>>, session: Session) -> Res<Html<String
     let gh = app.github.as_ref().context("GitHub isn't configured")?;
     let mirrors = db::mirrors_of(&app.db, u.id).await?;
     let repos: Vec<_> = gh.user_repos(&u.token).await?.into_iter().filter(|r| r.permissions.admin).collect();
+    let identity = match app.identity().await {
+        Ok(k) => rsx! { code { "{k}" } },
+        Err(e) => rsx! { span { class: "error", "unknown ({e:#})" } },
+    };
     Ok(page("Your mirrors", rsx! {
         p {
             "Signed in as "
@@ -148,6 +153,10 @@ async fn index(State(app): State<Arc<App>>, session: Session) -> Res<Html<String
             }
         }
         h2 { "Add a mirror" }
+        p {
+            "To mirror into Hive, add Bumblebee's Hive key as a maintainer of your Hive repository (its Settings): "
+            {identity}
+        }
         if repos.is_empty() {
             p {
                 "Install the Bumblebee app on the repositories you want to mirror first: "
@@ -200,6 +209,10 @@ fn mirror_row(m: &Mirror) -> Element {
             td { code { "{m.hive_url}" } }
             td { {state} }
             td {
+                if m.paused.is_some() {
+                    form { class: "inline", method: "post", action: "/mirrors/{m.id}/check", button { "Check again" } }
+                    " "
+                }
                 form { class: "inline", method: "post", action: "/mirrors/{m.id}/sync", button { "Sync now" } }
                 " "
                 form { class: "inline", method: "post", action: "/mirrors/{m.id}/delete", button { "Remove" } }
@@ -281,7 +294,21 @@ async fn create_mirror(State(app): State<Arc<App>>, session: Session, Form(f): F
         },
     )
     .await?;
-    app.trigger(id);
+    let m = db::mirror(&app.db, id).await?.context("mirror vanished")?;
+    if app.authorized(&m).await? {
+        app.trigger(id);
+    } else {
+        db::set_paused(&app.db, id, Some(crate::app::UNAUTHORIZED)).await?;
+    }
+    Ok(Redirect::to("/"))
+}
+
+async fn check_mirror(State(app): State<Arc<App>>, session: Session, Path(id): Path<i64>) -> Res<Redirect> {
+    let m = owned_mirror(&app, &session, id).await?;
+    if app.authorized(&m).await? {
+        db::set_paused(&app.db, m.id, None).await?;
+        app.trigger(m.id);
+    }
     Ok(Redirect::to("/"))
 }
 

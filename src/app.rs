@@ -11,7 +11,9 @@ use crate::config::Config;
 use crate::db::{self, Mirror};
 use crate::git::{self, Remotes};
 use crate::github::Github;
-use crate::sync;
+use crate::{hive, sync};
+
+pub const UNAUTHORIZED: &str = "not a maintainer of the Hive repository yet";
 
 pub struct App {
     pub cfg: Config,
@@ -21,6 +23,7 @@ pub struct App {
     repos_dir: PathBuf,
     locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     slots: Semaphore,
+    identity: tokio::sync::OnceCell<String>,
 }
 
 impl App {
@@ -38,6 +41,7 @@ impl App {
             repos_dir: state.join("repos"),
             slots: Semaphore::new(cfg.concurrency.max(1)),
             locks: Mutex::default(),
+            identity: tokio::sync::OnceCell::new(),
             github,
             db,
             cfg,
@@ -59,7 +63,16 @@ impl App {
         let _one_per_mirror = lock.lock().await;
         let _slot = self.slots.acquire().await?;
         let Some(m) = db::mirror(&self.db, mirror_id).await? else { return Ok(None) };
-        if m.paused.is_some() {
+        // paused for any reason but the Hive say-so stays paused; that one is re-checked every run
+        if m.paused.as_deref().is_some_and(|p| p != UNAUTHORIZED) {
+            return Ok(None);
+        }
+        let ok = self.authorized(&m).await?;
+        if ok != m.paused.is_none() {
+            db::set_paused(&self.db, m.id, (!ok).then_some(UNAUTHORIZED)).await?;
+        }
+        if !ok {
+            tracing::warn!(mirror = m.id, "paused: {UNAUTHORIZED}");
             return Ok(None);
         }
         let result = self.sync_mirror(&m).await;
@@ -81,6 +94,21 @@ impl App {
             "synced"
         );
         Ok(Some(report))
+    }
+
+    /// The key Bumblebee pushes to Hive as; repository owners add it as a maintainer.
+    pub async fn identity(&self) -> Result<&str> {
+        Ok(self.identity.get_or_try_init(|| hive::identity(&self.env)).await?)
+    }
+
+    /// May Bumblebee push to the mirror's Hive repository? Mirrors that only
+    /// read from Hive, and non-hive:// targets (tests, plain git), need no say-so.
+    pub async fn authorized(&self, m: &Mirror) -> Result<bool> {
+        if m.direction() == db::Direction::HiveToGithub || !m.hive_url.starts_with("hive://") {
+            return Ok(true);
+        }
+        let me = self.identity().await?;
+        Ok(hive::maintainers(&self.env, &m.hive_url).await?.iter().any(|k| k == me))
     }
 
     async fn sync_mirror(&self, m: &Mirror) -> Result<sync::Report> {
@@ -106,7 +134,10 @@ impl App {
         loop {
             tick.tick().await;
             match db::mirrors(&self.db).await {
-                Ok(ms) => ms.iter().filter(|m| m.paused.is_none()).for_each(|m| self.trigger(m.id)),
+                Ok(ms) => ms
+                    .iter()
+                    .filter(|m| m.paused.as_deref().is_none_or(|p| p == UNAUTHORIZED))
+                    .for_each(|m| self.trigger(m.id)),
                 Err(e) => tracing::error!("listing mirrors: {e:#}"),
             }
         }
