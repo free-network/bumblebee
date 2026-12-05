@@ -1,0 +1,114 @@
+//! The running service: one sync at a time per mirror, a few in parallel, polling + webhooks.
+
+use anyhow::{Context, Result};
+use sqlx::SqlitePool;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::Semaphore;
+
+use crate::config::Config;
+use crate::db::{self, Mirror};
+use crate::git::{self, Remotes};
+use crate::github::Github;
+use crate::sync;
+
+pub struct App {
+    pub cfg: Config,
+    pub db: SqlitePool,
+    pub env: git::Env,
+    pub github: Option<Github>,
+    repos_dir: PathBuf,
+    locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    slots: Semaphore,
+}
+
+impl App {
+    pub async fn new(cfg: Config, db: SqlitePool) -> Result<Arc<App>> {
+        let github = match &cfg.github {
+            Some(g) => {
+                let url = cfg.public_url.as_deref().context("github needs public_url (OAuth callback, webhooks)")?;
+                Some(Github::new(g, url).await?)
+            }
+            None => None,
+        };
+        let state = cfg.state_dir();
+        Ok(Arc::new(App {
+            env: git::Env { hive_node: cfg.node.clone(), hive_device_key: cfg.hive_device_key() },
+            repos_dir: state.join("repos"),
+            slots: Semaphore::new(cfg.concurrency.max(1)),
+            locks: Mutex::default(),
+            github,
+            db,
+            cfg,
+        }))
+    }
+
+    /// Runs a sync in the background.
+    pub fn trigger(self: &Arc<Self>, mirror_id: i64) {
+        let app = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = app.sync_now(mirror_id).await {
+                tracing::error!(mirror = mirror_id, "sync failed: {e:#}");
+            }
+        });
+    }
+
+    pub async fn sync_now(&self, mirror_id: i64) -> Result<Option<sync::Report>> {
+        let lock = self.locks.lock().unwrap().entry(mirror_id).or_default().clone();
+        let _one_per_mirror = lock.lock().await;
+        let _slot = self.slots.acquire().await?;
+        let Some(m) = db::mirror(&self.db, mirror_id).await? else { return Ok(None) };
+        if m.paused.is_some() {
+            return Ok(None);
+        }
+        let result = self.sync_mirror(&m).await;
+        let error = match &result {
+            Ok(r) if !r.errors.is_empty() => {
+                Some(r.errors.iter().map(|(n, e)| format!("{n}: {e}")).collect::<Vec<_>>().join("; "))
+            }
+            Ok(_) => None,
+            Err(e) => Some(format!("{e:#}")),
+        };
+        db::finish_sync(&self.db, m.id, error.as_deref()).await?;
+        let report = result?;
+        tracing::info!(
+            mirror = m.id,
+            repo = %m.github_repo,
+            changes = report.events.len(),
+            conflicts = report.conflicts.len(),
+            errors = report.errors.len(),
+            "synced"
+        );
+        Ok(Some(report))
+    }
+
+    async fn sync_mirror(&self, m: &Mirror) -> Result<sync::Report> {
+        let remotes = self.remotes(m).await?;
+        sync::sync(&self.db, &self.env, &self.repos_dir, m, &remotes).await
+    }
+
+    async fn remotes(&self, m: &Mirror) -> Result<Remotes> {
+        let (github_url, github_token) = match (m.installation_id, &m.github_url) {
+            (Some(inst), _) => {
+                let gh = self.github.as_ref().context("mirror uses the GitHub App, which isn't configured")?;
+                (format!("https://github.com/{}.git", m.github_repo), Some(gh.installation_token(inst).await?))
+            }
+            (None, Some(url)) => (url.clone(), None),
+            (None, None) => anyhow::bail!("mirror {} has neither an installation nor a github url", m.id),
+        };
+        Ok(Remotes { github_url, github_token, hive_url: m.hive_url.clone() })
+    }
+
+    /// Every active mirror, every poll interval (Hive has no webhooks).
+    pub async fn poll_forever(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(self.cfg.poll_interval);
+        loop {
+            tick.tick().await;
+            match db::mirrors(&self.db).await {
+                Ok(ms) => ms.iter().filter(|m| m.paused.is_none()).for_each(|m| self.trigger(m.id)),
+                Err(e) => tracing::error!("listing mirrors: {e:#}"),
+            }
+        }
+    }
+}

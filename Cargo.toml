@@ -10,13 +10,14 @@ base64 = "0.23.1"
 bs58 = "0.5.1"
 ciborium = "0.2.2"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "signals", "hooks"] }
+dioxus-ssr = "0.7.10"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 freenet-stdlib = { version = "0.12.2", features = ["net"] }
 gix = { version = "0.91.0", default-features = false, features = ["revision", "sha1"] }
 hex = "0.4.3"
 hmac = "0.13.0"
 humantime-serde = "1.1.1"
-maud = { version = "0.27.0", features = ["axum"] }
 oauth2 = "5.0.0"
 octocrab = { version = "0.55.0", default-features = false, features = ["follow-redirect", "retry", "rustls", "timeout", "tracing", "default-client", "rustls-ring", "jwt-rust-crypto"] }
 rand = "0.8"

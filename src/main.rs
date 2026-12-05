@@ -1,8 +1,12 @@
+mod app;
 mod config;
 mod db;
 mod git;
+mod github;
+mod hive;
 mod plan;
 mod sync;
+mod web;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -20,6 +24,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the service: web UI, webhooks and polling.
+    Serve,
     /// Check the config, the database and the tools bumblebee needs.
     Check,
     /// Manage mirrors from the command line (the web UI does the same).
@@ -66,6 +72,7 @@ async fn main() -> Result<()> {
     let db = db::open(&state.join("bumblebee.sqlite")).await?;
 
     match cli.command {
+        Command::Serve => serve(cfg, db).await,
         Command::Check => check(&cfg),
         Command::Mirror(cmd) => mirror_cmd(&db, cmd).await,
         Command::Sync { id } => {
@@ -89,6 +96,27 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+async fn serve(cfg: config::Config, db: sqlx::SqlitePool) -> Result<()> {
+    let listen = cfg.listen.clone();
+    let app = app::App::new(cfg, db).await?;
+    tokio::spawn(app.clone().poll_forever());
+    let listener = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("listening on {listen}"))?;
+    tracing::info!("listening on {listen}");
+    axum::serve(listener, web::router(app)).with_graceful_shutdown(shutdown()).await?;
+    Ok(())
+}
+
+async fn shutdown() {
+    let ctrl_c = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
+    }
+    #[cfg(not(unix))]
+    ctrl_c.await.ok();
 }
 
 fn check(cfg: &config::Config) -> Result<()> {
