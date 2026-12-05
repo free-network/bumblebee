@@ -137,8 +137,13 @@ impl App {
         if m.direction() == db::Direction::HiveToGithub || !m.hive_url.starts_with("hive://") {
             return Ok(true);
         }
+        self.can_push(&m.hive_url).await
+    }
+
+    /// Is Bumblebee's key a maintainer of the Hive repository at `url`?
+    pub async fn can_push(&self, url: &str) -> Result<bool> {
         let me = self.identity().await?;
-        Ok(hive::maintainers(&self.env, &m.hive_url).await?.iter().any(|k| k == me))
+        Ok(hive::maintainers(&self.env, url).await?.iter().any(|k| k == me))
     }
 
     async fn sync_mirror(&self, m: &Mirror) -> Result<sync::Report> {

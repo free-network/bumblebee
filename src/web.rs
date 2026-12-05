@@ -14,6 +14,7 @@ use tower_sessions::{MemoryStore, Session, SessionManagerLayer};
 
 use crate::app::App;
 use crate::db::{self, Direction, Mirror};
+use crate::ui;
 
 const USER: &str = "user";
 const OAUTH_STATE: &str = "oauth_state";
@@ -37,6 +38,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/login", get(login))
         .route("/auth/callback", get(callback))
         .route("/logout", post(logout))
+        .route("/new", get(new_github))
+        .route("/new/hive", get(new_hive))
+        .route("/new/options", get(new_options))
         .route("/mirrors", post(create_mirror))
         .route("/mirrors/{id}/sync", post(sync_mirror))
         .route("/mirrors/{id}/delete", post(delete_mirror))
@@ -60,9 +64,12 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         tracing::warn!("request failed: {:#}", self.0);
-        let body = page("Error", rsx! {
-            p { class: "error", "{self.0:#}" }
-            a { href: "/", "Back" }
+        let body = ui::page("Something went wrong", None, rsx! {
+            section { class: "card wizard",
+                h1 { "Something went wrong" }
+                p { class: "note bad", "{self.0:#}" }
+                div { a { class: "btn ghost", href: "/", "← Back to your mirrors" } }
+            }
         });
         (StatusCode::BAD_REQUEST, body).into_response()
     }
@@ -87,178 +94,223 @@ async fn owned_mirror(app: &App, session: &Session, id: i64) -> Res<Mirror> {
     Ok(m)
 }
 
-fn page(title: &str, body: Element) -> Html<String> {
-    let html = dioxus_ssr::render_element(rsx! {
-        head {
-            meta { charset: "utf-8" }
-            meta { name: "viewport", content: "width=device-width, initial-scale=1" }
-            title { "{title} · Bumblebee" }
-            style { {CSS} }
-        }
-        body {
-            header {
-                a { href: "/", class: "brand", "🐝 Bumblebee" }
-                span { class: "muted", " GitHub ↔ Hive mirrors" }
-            }
-            main { {body} }
-        }
-    });
-    Html(format!("<!doctype html><html lang=\"en\">{html}</html>"))
-}
-
-const CSS: &str = "
-body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1rem;color:#222;background:#fffdf5}
-header{display:flex;align-items:baseline;gap:.5rem;border-bottom:2px solid #f5c518;margin-bottom:1rem;padding-bottom:.5rem}
-.brand{font-weight:700;font-size:1.3rem;color:#222;text-decoration:none}
-.muted{color:#666}.error{color:#b00020}.ok{color:#1b7f3b}.warn{color:#a15c00}
-table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.35rem .5rem;border-bottom:1px solid #eee;vertical-align:top}
-form.inline{display:inline}button,.button{background:#f5c518;border:1px solid #c9a000;border-radius:4px;padding:.3rem .7rem;cursor:pointer;color:#222;text-decoration:none;font:inherit}
-label{display:block;margin:.4rem 0}input[type=text],select{width:100%;max-width:32rem;padding:.3rem;font:inherit}
-code{background:#f3f0e0;padding:0 .25rem;border-radius:3px;word-break:break-all}
-";
-
 async fn index(State(app): State<Arc<App>>, session: Session) -> Res<Html<String>> {
     let Some(u) = user(&session).await? else {
-        let signin = if app.github.is_some() {
-            rsx! { a { class: "button", href: "/login", "Sign in with GitHub" } }
-        } else {
-            rsx! { p { class: "muted", "GitHub sign-in isn't configured on this instance." } }
-        };
-        return Ok(page("Welcome", rsx! {
-            p { "Bumblebee keeps a GitHub repository and a Hive repository in step: branches and tags, one way or both ways." }
-            {signin}
-        }));
+        return Ok(landing(&app));
     };
-    let gh = app.github.as_ref().context("GitHub isn't configured")?;
-    let mirrors = db::mirrors_of(&app.db, u.id).await?;
-    let repos: Vec<_> = gh.user_repos(&u.token).await?.into_iter().filter(|r| r.permissions.admin).collect();
-    let identity = match app.identity().await {
-        Ok(k) => rsx! { code { "{k}" } },
-        Err(e) => rsx! { span { class: "error", "unknown ({e:#})" } },
-    };
-    Ok(page("Your mirrors", rsx! {
-        p {
-            "Signed in as "
-            b { "{u.login}" }
-            " "
-            form { class: "inline", method: "post", action: "/logout", button { "Sign out" } }
+    let mut cards = Vec::new();
+    for m in db::mirrors_of(&app.db, u.id).await? {
+        let conflicts: Vec<String> = db::ref_states(&app.db, m.id)
+            .await?
+            .into_iter()
+            .filter(|s| s.status == "conflict")
+            .map(|s| s.name.trim_start_matches("refs/heads/").trim_start_matches("refs/tags/").to_string())
+            .collect();
+        let when = ago(m.last_sync_at);
+        cards.push((m, conflicts, when));
+    }
+    let identity = app.identity().await.map(str::to_string).map_err(|e| format!("{e:#}"));
+    Ok(ui::page("Your mirrors", Some(&u.login), rsx! {
+        div { class: "head",
+            div {
+                h1 { "Your mirrors" }
+                p { class: "muted", "Branches and tags kept in step between GitHub and Hive." }
+            }
+            a { class: "btn big", href: "/new", "＋ Add a mirror" }
         }
-        h2 { "Mirrors" }
-        if mirrors.is_empty() {
-            p { class: "muted", "None yet." }
+        if cards.is_empty() {
+            div { class: "card empty",
+                div { class: "logo", "🐝" }
+                h2 { "No mirrors yet" }
+                p { class: "muted", "Pick a GitHub repository and a Hive repository, and Bumblebee keeps them in step." }
+                a { class: "btn big", href: "/new", "Add your first mirror" }
+            }
         } else {
-            table {
-                tr { th { "GitHub" } th { "" } th { "Hive" } th { "State" } th { "" } }
-                for m in mirrors.iter() {
-                    {mirror_row(m)}
+            div { class: "grid",
+                for (m, conflicts, when) in cards.iter() {
+                    {ui::mirror_card(m, conflicts, when.clone())}
                 }
             }
         }
-        h2 { "Add a mirror" }
-        p {
-            "To mirror into Hive, add Bumblebee's Hive key as a maintainer of your Hive repository (its Settings): "
-            {identity}
-        }
-        if repos.is_empty() {
-            p {
-                "Install the Bumblebee app on the repositories you want to mirror first: "
-                a { href: "{gh.install_url()}", "install on GitHub" }
-                "."
+        h2 { "Bumblebee's Hive key" }
+        p { class: "muted small", "Mirrors into Hive need this key as a maintainer of the Hive repository (its Settings)." }
+        {ui::key_box(&identity)}
+    }))
+}
+
+fn landing(app: &App) -> Html<String> {
+    ui::page("Welcome", None, rsx! {
+        section { class: "card hero",
+            h1 { "Keep GitHub and Hive in step." }
+            p { class: "lead",
+                "Bumblebee mirrors your repositories between GitHub and Hive, code collaboration on Freenet: "
+                "branches and tags, one way or both ways."
             }
-        } else {
-            form { method: "post", action: "/mirrors",
-                label { "GitHub repository"
-                    select { name: "repo",
-                        for r in repos.iter() {
-                            option { value: "{r.full_name}", "{r.full_name}" if r.private { " (private)" } }
+            div {
+                if app.github.is_some() {
+                    a { class: "btn big", href: "/login", "Sign in with GitHub" }
+                } else {
+                    p { class: "note warn", "GitHub sign-in isn't configured on this instance." }
+                }
+            }
+        }
+        div { class: "features",
+            div { class: "card", b { "⇄ Both ways, safely" } span { class: "muted small", "Fast-forwards only. When both sides moved, the branch is left alone and shown as a conflict." } }
+            div { class: "card", b { "🌿 Your choice of branches" } span { class: "muted small", "The primary branch, all of them, or a list. Tags always come along." } }
+            div { class: "card", b { "📣 Announced on River" } span { class: "muted small", "New commits and tags posted to a River room, if you want." } }
+        }
+    })
+}
+
+/// "5 min ago" for a unix time.
+fn ago(t: Option<i64>) -> String {
+    let Some(t) = t else { return "never".into() };
+    match db::now() - t {
+        s if s < 60 => "just now".into(),
+        s if s < 3600 => format!("{} min ago", s / 60),
+        s if s < 86400 => format!("{} h ago", s / 3600),
+        s => format!("{} days ago", s / 86400),
+    }
+}
+
+async fn admin_repos(app: &App, u: &SessionUser) -> Res<Vec<crate::github::Repo>> {
+    let gh = app.github.as_ref().context("GitHub isn't configured")?;
+    Ok(gh.user_repos(&u.token).await?.into_iter().filter(|r| r.permissions.admin).collect())
+}
+
+/// Wizard, step 1: which GitHub repository.
+async fn new_github(State(app): State<Arc<App>>, session: Session) -> Res<Html<String>> {
+    let u = require_user(&session).await?;
+    let gh = app.github.as_ref().context("GitHub isn't configured")?;
+    let repos = admin_repos(&app, &u).await?;
+    let install = gh.install_url();
+    Ok(ui::page("Add a mirror", Some(&u.login), rsx! {
+        h1 { "Add a mirror" }
+        {ui::steps(1)}
+        section { class: "card wizard",
+            div {
+                h2 { "Which GitHub repository?" }
+                p { class: "muted small", "Repositories you administer where the Bumblebee app is installed." }
+            }
+            if repos.is_empty() {
+                p { class: "note", "The app isn't installed on any repository you administer yet." }
+            } else {
+                input { r#type: "search", id: "repo-filter", placeholder: "Filter repositories…", autofocus: true }
+                ul { class: "repos",
+                    for r in repos.iter() {
+                        li { "data-repo": "{r.full_name.to_lowercase()}",
+                            a { href: "/new/hive?repo={r.full_name}",
+                                span { b { "{r.full_name}" } }
+                                span { class: "chip", if r.private { "private" } else { "public" } }
+                            }
                         }
                     }
                 }
-                label { "Hive repository"
-                    input { r#type: "text", name: "hive_url", placeholder: "hive://<owner key>/<name>", required: true }
-                }
-                label { "Direction"
-                    select { name: "direction",
-                        option { value: "both", "both ways" }
-                        option { value: "github_to_hive", "GitHub → Hive" }
-                        option { value: "hive_to_github", "Hive → GitHub" }
-                    }
-                }
-                {branch_fields(&db::Branches::All)}
-                label { input { r#type: "checkbox", name: "force" } " one-way only: the source always wins (force push)" }
-                label { input { r#type: "checkbox", name: "public", checked: true } " list on the public status page (private repositories never are)" }
-                button { "Add mirror" }
             }
-            p { class: "muted",
-                "Missing a repository? "
-                a { href: "{gh.install_url()}", "Add it to the app's installation" }
-                "."
+            div { class: "note small",
+                b { "My repository isn't listed here. " }
+                "Install the Bumblebee app on it (or add it to an existing installation), then come back to this page. "
+                a { class: "btn small", href: "{install}", "Install on GitHub ↗" }
             }
+            div { class: "nav", a { class: "btn ghost", href: "/", "Cancel" } }
         }
     }))
 }
 
-fn mirror_row(m: &Mirror) -> Element {
-    let state = match (&m.paused, &m.last_error, m.last_sync_at) {
-        (Some(p), _, _) => rsx! { span { class: "warn", "paused: {p}" } },
-        (None, Some(e), _) => rsx! { span { class: "error", "{e}" } },
-        (None, None, Some(_)) => rsx! { span { class: "ok", "in sync" } },
-        (None, None, None) => rsx! { span { class: "muted", "not synced yet" } },
-    };
-    rsx! {
-        tr {
-            td { a { href: "https://github.com/{m.github_repo}", "{m.github_repo}" } }
-            td {
-                "{m.direction().arrow()}" if m.force { " (forced)" }
-                br {}
-                details {
-                    summary { class: "muted", "{m.branches().describe()}" }
-                    form { method: "post", action: "/mirrors/{m.id}/branches",
-                        {branch_fields(&m.branches())}
-                        button { "Save" }
-                    }
-                }
-            }
-            td { code { "{m.hive_url}" } }
-            td { {state} }
-            td {
-                if m.paused.is_some() {
-                    form { class: "inline", method: "post", action: "/mirrors/{m.id}/check", button { "Check again" } }
-                    " "
-                }
-                form { class: "inline", method: "post", action: "/mirrors/{m.id}/sync", button { "Sync now" } }
-                " "
-                form { class: "inline", method: "post", action: "/mirrors/{m.id}/delete", button { "Remove" } }
-                form { method: "post", action: "/mirrors/{m.id}/river",
-                    if m.river_room.is_some() || m.river_invite.is_some() {
-                        span { class: "muted", "announcing on River " }
-                        button { "Stop" }
-                    } else {
-                        input { r#type: "text", name: "invite", placeholder: "River invite code", required: true }
-                        " "
-                        button { "Announce on River" }
-                    }
-                }
-            }
-        }
-    }
+#[derive(Deserialize)]
+struct WizardQuery {
+    repo: String,
+    hive_url: Option<String>,
 }
 
-/// The branches choice; the list box only counts for "these branches".
-fn branch_fields(current: &db::Branches) -> Element {
-    let kind = current.kind();
-    let list = current.list().unwrap_or_default();
-    rsx! {
-        label { "Branches"
-            select { name: "branches",
-                option { value: "all", selected: kind == "all", "all branches" }
-                option { value: "primary", selected: kind == "primary", "primary branch only" }
-                option { value: "list", selected: kind == "list", "these branches:" }
+/// Wizard, step 2: which Hive repository, and Bumblebee's key to add there.
+async fn new_hive(State(app): State<Arc<App>>, session: Session, Query(q): Query<WizardQuery>) -> Res<Html<String>> {
+    let u = require_user(&session).await?;
+    let repo = admin_repos(&app, &u).await?.into_iter().find(|r| r.full_name == q.repo).context("pick a repository from the list")?;
+    Ok(hive_step(&app, &u, &repo.full_name, q.hive_url.as_deref().unwrap_or(""), None).await)
+}
+
+async fn hive_step(app: &App, u: &SessionUser, repo: &str, hive_url: &str, error: Option<String>) -> Html<String> {
+    let identity = app.identity().await.map(str::to_string).map_err(|e| format!("{e:#}"));
+    ui::page("Add a mirror", Some(&u.login), rsx! {
+        h1 { "Add a mirror" }
+        {ui::steps(2)}
+        form { class: "card wizard", method: "get", action: "/new/options",
+            input { r#type: "hidden", name: "repo", value: "{repo}" }
+            div {
+                h2 { "Which Hive repository?" }
+                p { class: "muted small", "Mirroring " b { "{repo}" } ". Create the repository on Hive first if it doesn't exist yet." }
+            }
+            label { "Hive address"
+                input { r#type: "text", name: "hive_url", value: "{hive_url}", placeholder: "hive://<owner key>/<name>", required: true, autofocus: true }
+                span { class: "muted small", "As on the repository's Hive page, under Clone." }
+            }
+            if let Some(e) = error { p { class: "note bad small", "{e}" } }
+            div {
+                b { "Let Bumblebee push there" }
+                p { class: "muted small", "In the Hive repository's Settings, add this key as a maintainer. Only needed when Bumblebee writes to Hive." }
+                {ui::key_box(&identity)}
+            }
+            div { class: "nav",
+                a { class: "btn ghost", href: "/new", "← Back" }
+                button { class: "btn", "Next →" }
             }
         }
-        label { input { r#type: "text", name: "branch_list", value: "{list}", placeholder: "main, release" } }
-        p { class: "muted", "Tags always sync. Branches left out are left alone on both sides." }
+    })
+}
+
+/// Wizard, step 3: direction, branches, visibility; shows whether Bumblebee can push to Hive yet.
+async fn new_options(State(app): State<Arc<App>>, session: Session, Query(q): Query<WizardQuery>) -> Res<Html<String>> {
+    let u = require_user(&session).await?;
+    let repo = admin_repos(&app, &u).await?.into_iter().find(|r| r.full_name == q.repo).context("pick a repository from the list")?;
+    let hive_url = q.hive_url.as_deref().unwrap_or("").trim().to_string();
+    if let Err(e) = crate::hive::parse_url(&hive_url) {
+        return Ok(hive_step(&app, &u, &repo.full_name, &hive_url, Some(format!("{e:#}"))).await);
     }
+    let access = match app.can_push(&hive_url).await {
+        Ok(true) => rsx! { p { class: "note ok small", "✓ Bumblebee is a maintainer there and can push." } },
+        Ok(false) => rsx! { p { class: "note warn small", "Bumblebee isn't a maintainer of that Hive repository yet. Mirrors into Hive wait (paused) until you add its key; Hive → GitHub works right away." } },
+        Err(e) => rsx! { p { class: "note warn small", "Couldn't check the Hive repository right now ({e:#}). You can go on; Bumblebee checks again before every sync." } },
+    };
+    Ok(ui::page("Add a mirror", Some(&u.login), rsx! {
+        h1 { "Add a mirror" }
+        {ui::steps(3)}
+        form { class: "card wizard", method: "post", action: "/mirrors",
+            input { r#type: "hidden", name: "repo", value: "{repo.full_name}" }
+            input { r#type: "hidden", name: "hive_url", value: "{hive_url}" }
+            div { class: "ends",
+                b { "{repo.full_name}" }
+                span { class: "arrow", "⇄" }
+                code { "{hive_url}" }
+            }
+            {access}
+            fieldset { class: "choices",
+                legend { "Direction" }
+                label { class: "choice", input { r#type: "radio", name: "direction", value: "both", checked: true }
+                    b { "Both ways" } span { class: "muted small", "new commits on either side are copied to the other" } }
+                label { class: "choice", input { r#type: "radio", name: "direction", value: "github_to_hive" }
+                    b { "GitHub → Hive" } span { class: "muted small", "GitHub is the source; Hive follows" } }
+                label { class: "choice", input { r#type: "radio", name: "direction", value: "hive_to_github" }
+                    b { "Hive → GitHub" } span { class: "muted small", "Hive is the source; GitHub follows" } }
+            }
+            {ui::branch_fields(&db::Branches::All)}
+            fieldset { class: "choices",
+                legend { "Options" }
+                label { class: "choice", input { r#type: "checkbox", name: "force" }
+                    b { "Source always wins" } span { class: "muted small", "one-way only: force-pushes over changes made on the target" } }
+                if repo.private {
+                    p { class: "muted small", "Private repositories are never listed on the public status page." }
+                } else {
+                    label { class: "choice", input { r#type: "checkbox", name: "public", checked: true }
+                        b { "List on the status page" } span { class: "muted small", "the public page on Freenet showing what's mirrored where" } }
+                }
+            }
+            div { class: "nav",
+                a { class: "btn ghost", href: "/new/hive?repo={repo.full_name}&hive_url={hive_url}", "← Back" }
+                button { class: "btn big", "Create mirror" }
+            }
+        }
+    }))
 }
 
 async fn login(State(app): State<Arc<App>>, session: Session) -> Res<Redirect> {
@@ -459,10 +511,10 @@ mod tests {
             branches: "list".into(),
             branch_list: Some("main,dev".into()),
         };
-        let Html(html) = page("t", rsx! { table { {mirror_row(&m)} } });
+        let Html(html) = ui::page("t", Some("me"), ui::mirror_card(&m, &["main".into()], "just now".into()));
         assert!(html.starts_with("<!doctype html>"));
         assert!(html.contains("/mirrors/3/sync"));
-        assert!(html.contains("github → hive"));
+        assert!(html.contains("pill bad") && html.contains("Left alone because both sides differ"));
         assert!(html.contains("&#60;script&#62;"), "{html}");
         assert!(!html.contains("<script>x"));
         assert!(html.contains("main, dev"));

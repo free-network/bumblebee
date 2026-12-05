@@ -8,6 +8,7 @@ mod plan;
 mod river;
 mod status;
 mod sync;
+mod ui;
 mod web;
 
 use anyhow::{Context, Result};
