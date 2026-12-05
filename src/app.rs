@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::db::{self, Mirror};
 use crate::git::{self, Remotes};
 use crate::github::Github;
-use crate::{hive, sync};
+use crate::{hive, river, sync};
 
 pub const UNAUTHORIZED: &str = "not a maintainer of the Hive repository yet";
 
@@ -105,6 +105,21 @@ impl App {
             errors = report.errors.len(),
             "synced"
         );
+        if m.river_room.is_some() || m.river_invite.is_some() {
+            if let Some(text) = river::message(&m.github_repo, &report.events) {
+                // riverctl's futures aren't Send: run them on a blocking thread of their own
+                let (db, node, dir, mirror) = (self.db.clone(), self.cfg.node.clone(), self.cfg.state_dir(), m.clone());
+                let rt = tokio::runtime::Handle::current();
+                let sent = tokio::task::spawn_blocking(move || {
+                    rt.block_on(river::announce(&db, &node, &dir, &mirror, text))
+                })
+                .await?;
+                // the sync itself succeeded; a chat hiccup only gets logged
+                if let Err(e) = sent {
+                    tracing::warn!(mirror = m.id, "River announcement failed: {e:#}");
+                }
+            }
+        }
         Ok(Some(report))
     }
 

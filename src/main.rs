@@ -5,6 +5,7 @@ mod git;
 mod github;
 mod hive;
 mod plan;
+mod river;
 mod status;
 mod sync;
 mod web;
@@ -59,6 +60,8 @@ enum MirrorCmd {
     },
     List,
     Remove { id: i64 },
+    /// Announce this mirror's changes in a River room. No invite: stop announcing.
+    River { id: i64, invite: Option<String> },
 }
 
 #[tokio::main]
@@ -183,6 +186,7 @@ async fn mirror_cmd(db: &sqlx::SqlitePool, cmd: MirrorCmd) -> Result<()> {
             }
         }
         MirrorCmd::Remove { id } => db::delete_mirror(db, id).await?,
+        MirrorCmd::River { id, invite } => db::set_river(db, id, invite.as_deref(), None).await?,
     }
     Ok(())
 }

@@ -41,6 +41,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/mirrors/{id}/sync", post(sync_mirror))
         .route("/mirrors/{id}/delete", post(delete_mirror))
         .route("/mirrors/{id}/check", post(check_mirror))
+        .route("/mirrors/{id}/river", post(river_mirror))
         .route("/webhook", post(webhook))
         .route("/healthz", get(|| async { "ok" }))
         .layer(sessions)
@@ -216,6 +217,16 @@ fn mirror_row(m: &Mirror) -> Element {
                 form { class: "inline", method: "post", action: "/mirrors/{m.id}/sync", button { "Sync now" } }
                 " "
                 form { class: "inline", method: "post", action: "/mirrors/{m.id}/delete", button { "Remove" } }
+                form { method: "post", action: "/mirrors/{m.id}/river",
+                    if m.river_room.is_some() || m.river_invite.is_some() {
+                        span { class: "muted", "announcing on River " }
+                        button { "Stop" }
+                    } else {
+                        input { r#type: "text", name: "invite", placeholder: "River invite code", required: true }
+                        " "
+                        button { "Announce on River" }
+                    }
+                }
             }
         }
     }
@@ -321,6 +332,24 @@ async fn sync_mirror(State(app): State<Arc<App>>, session: Session, Path(id): Pa
 async fn delete_mirror(State(app): State<Arc<App>>, session: Session, Path(id): Path<i64>) -> Res<Redirect> {
     let m = owned_mirror(&app, &session, id).await?;
     db::delete_mirror(&app.db, m.id).await?;
+    Ok(Redirect::to("/"))
+}
+
+#[derive(Deserialize)]
+struct RiverForm {
+    invite: Option<String>,
+}
+
+async fn river_mirror(
+    State(app): State<Arc<App>>,
+    session: Session,
+    Path(id): Path<i64>,
+    Form(f): Form<RiverForm>,
+) -> Res<Redirect> {
+    let m = owned_mirror(&app, &session, id).await?;
+    let invite = f.invite.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    // joined on the next sync that has something to say
+    db::set_river(&app.db, m.id, invite, None).await?;
     Ok(Redirect::to("/"))
 }
 
