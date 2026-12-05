@@ -26,7 +26,6 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "Mirror git repositories between GitHub and Hive";
-    license = lib.licenses.mit;
     mainProgram = "bumblebee";
   };
 }
